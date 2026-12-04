@@ -1,0 +1,121 @@
+<div align="center">
+  <img src="docs/assets/icon.png" width="96" height="96" alt="HoldV 图标" />
+  <h1>HoldV</h1>
+  <p><strong>短按 <code>⌘V</code> 照常粘贴，长按 <code>⌘V</code> 光标处直出历史。</strong></p>
+  <p>一款无边界朦胧毛玻璃质感、零第三方依赖的原生 macOS 剪贴板管理器（Swift 6 + AppKit + SwiftUI）。</p>
+
+  <p>
+    <a href="https://github.com/bug-origin/HoldV/releases/latest"><img src="https://img.shields.io/github/v/release/bug-origin/HoldV?color=10B981&label=Download" alt="最新版本下载" /></a>
+    <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
+    <img src="https://img.shields.io/badge/Swift-6.2%2B-F05138?logo=swift&logoColor=white" alt="Swift 6.2+" />
+    <img src="https://img.shields.io/badge/第三方依赖-零依赖-10B981" alt="零第三方依赖" />
+    <img src="https://img.shields.io/badge/License-MIT-3B82F6" alt="MIT License" />
+  </p>
+
+  <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
+</div>
+
+---
+
+## 为什么做 HoldV？
+
+传统剪贴板软件总要你背新快捷键、在屏幕中央弹一个笨重的大窗口，打断原本流畅的输入心流。**HoldV** 直接融进你每天按上百次的 `⌘V` 肌肉记忆里：
+
+- **一个键搞定全部粘贴（`⌘V`）**：
+  - **短按 `⌘V`**：零弹窗、零延迟，照常原味秒贴最新一条。
+  - **长按 `⌘V`（约 0.22 秒，可调灵敏度）**：直接在当前**文字输入光标处**（不支持光标坐标的应用自动贴合鼠标位置）浮出一张迷你无边界毛玻璃历史列表。
+  - **类 `⌘Tab` 极速切换**：长按呼出后继续按住 `⌘`、连按几下 `V` 选中历史条目，**松开 `⌘` 瞬间自动粘贴**。
+  - 同时保留无需任何权限的独立快捷键 `⌥V`（支持自定义录制）以及左键点击菜单栏图标直出小窗。
+- **无边界朦胧毛玻璃与零学习成本**：
+  - 高斯羽化边缘毛玻璃，没有生硬边框与多余工具栏；配备 GPU 方向感知浮现/退场动效、按下微缩放物理反馈，并完整适配系统「减弱动态效果」。
+  - 打开后**单击即贴**、**直接打字即搜**、**高亮行右侧一键置顶**；辅助功能授权采用主流的**悬浮拖拽授权引导**，把 HoldV 图标直接拖进上方系统设置列表即可秒速激活。
+- **全格式采集 + 停顿自动侧边预览**：
+  - 完全基于 macOS 原生 `QuickLookThumbnailing`、`PDFKit`、`AVFoundation`、`ImageIO`，悬停停顿片刻即可在侧边自动浮出高清预览卡。
+- **120Hz 极致流畅度**：
+  - 搜索结果缓存 + `O(1)` 哈希查找 + 预计算 `Equatable` 行级精准剪枝 + 全量后台 `@concurrent` 异步解码 + 渐进式虚拟分页，上千条历史依旧丝滑跟手。
+- **100% 本地离线与隐私信任感**：
+  - 零联网、零上传、零埋点，基于 SQLite (WAL) + SHA-256 内容寻址本地持久化；默认自动跳过密码管理器及标准隐私标记（`org.nspasteboard.ConcealedType` 等）。详见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 支持的格式与预览能力
+
+| 类型 | 采集与还原 | 实时预览 |
+|---|---|---|
+| **纯文本 / 富文本**（`RTF` / `RTFD` / `HTML`） | 保留原格式粘贴；`⇧↩` 或 `⌥+单击` 纯文本粘贴 | 富文本样式或清爽正文滚动预览 |
+| **代码与 JSON** | 保持原文无损粘贴 | 等宽排版 + 压缩 JSON 自动**缩进美化预览** |
+| **颜色色值**（`HEX` / `RGB` / `HSL` / 系统 `NSColor`） | 文本色值与系统取色板均自动识别 | 实景色块 + 一键复制 **HEX / RGB / HSL** |
+| **网页链接** | 支持文本链接与 `public.url` | 域名高亮 + `⌘O` 直接在浏览器打开 |
+| **图片与矢量图**（`PNG` / `JPG` / `HEIC` / `WebP` / `GIF` / `RAW` / `SVG` / 矢量 `PDF` / `Data-URI`） | 自动矫正 EXIF 方向并持久落盘（兼容微信等聊天软件缓存图片） | 列表 `42×30` 清晰缩略图 + 侧边高清大图与分辨率 |
+| **PDF 文档** | `↩` 粘贴文件本身，`⇧↩` 粘贴路径 | `PDFKit` 渲染首页预览 + 总页数标注 |
+| **视频文件**（`MP4` / `MOV` / `MKV` / `WebM`…） | `↩` 粘贴文件，`⇧↩` 粘贴路径 | `AVFoundation` 抽帧封面 + 时长与分辨率徽章 |
+| **音频文件**（`MP3` / `M4A` / `WAV` / `FLAC`…） | `↩` 粘贴文件，`⇧↩` 粘贴路径 | 专辑封面/声波卡片 + **侧边一键轻声试听** |
+| **办公 / 设计 / 3D / 字体**（Word / Excel / PPT / Pages / Keynote / PSD / AI / Sketch / USDZ / TTF…） | `↩` 粘贴文件，`⇧↩` 粘贴路径 | 系统原生 **Quick Look** 渲染真实页面/画面 |
+| **源码文本文件 & 文件夹** | `↩` 粘贴文件/文件夹，`⇧↩` 粘贴路径 | 安全读取前 6KB 源码正文；文件夹自动透视内部项目清单 |
+
+---
+
+## 常用交互速查
+
+| 操作 | 快捷键 / 手势 |
+|---|---|
+| 正常粘贴最新一条 | 短按 `⌘V` |
+| 在光标处呼出历史 | **长按 `⌘V`（约 0.22 秒）** · `⌥V` · 左键点击菜单栏图标 |
+| 类 `⌘Tab` 连续切换并粘贴 | 长按 `⌘V` 呼出后保持按住 `⌘`，连按 `V` 切换，松开 `⌘` 即贴 |
+| 粘贴选中条目 | **单击** · `↩` · `⌘1`–`⌘9` |
+| 纯文本粘贴 / 粘贴文件路径 | `⌥+单击` · `⇧↩` · `⇧⌘1`–`⇧⌘9` |
+| 仅复制不自动上屏 | `⌘C` |
+| 置顶 / 取消置顶 | 点击行内图钉图标 · `⌘P` |
+| 删除条目（支持 4.5 秒内撤销） | `⌘⌫`（按 `⌘Z` 立即无损恢复） |
+| 打开链接 / 在访达中定位文件 | `⌘O` |
+| 打开偏好设置 | `⌘,` · 面板右上角 `···` · 右键菜单栏图标 |
+
+---
+
+## 下载与安装
+
+### 直接下载安装包（推荐）
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载最新的 **`HoldV-1.0.0-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可。
+
+### 从源码构建与运行
+
+#### 环境要求
+- **运行环境**：macOS 14.0 (Sonoma) 及以上（Apple Silicon）
+- **源码编译**：Swift 6.2+ / Xcode 26+
+
+```bash
+git clone https://github.com/bug-origin/HoldV.git
+cd HoldV
+
+# 运行核心层 Swift Testing 单元测试
+swift test
+
+# 编译 Release 版本并打包 build/HoldV.app
+chmod +x scripts/build_app.sh
+./scripts/build_app.sh
+
+# 启动应用
+open build/HoldV.app
+
+# 可选：同时打包 DMG/ZIP 发布包，或直接安装到 /Applications
+./scripts/build_app.sh --dmg
+./scripts/build_app.sh --install
+```
+
+### 辅助功能拖拽授权
+
+开启「长按 `⌘V` 接替」「输入光标精准定位」和「选中自动上屏」仅需授予系统 **辅助功能** 权限：
+
+1. 点击 HoldV 底部提示条，或在 **偏好设置 → 隐私与权限** 点击 **「打开拖拽授权」**。
+2. 系统设置会自动跳转至「辅助功能」，同时正下方会飘出小巧的 HoldV 拖拽引导卡。
+3. 按住 **HoldV 图标**直接拖进上方列表即可，授权成功后自动激活并收起，无需重启。
+
+> **关于开源未公证构建**：如果从 GitHub Releases 下载后遇到 macOS Gatekeeper 提示「已损坏或无法验证开发者」，在终端执行一次 `xattr -cr /Applications/HoldV.app` 即可正常打开。
+
+---
+
+## 隐私安全与开源协议
+
+HoldV 全程离线运行，数据仅保存在 `~/Library/Application Support/HoldV/`，详阅 [SECURITY.md](SECURITY.md)。欢迎通过 [CONTRIBUTING.md](CONTRIBUTING.md) 参与共建，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+本项目基于 [MIT License](LICENSE) 开源。

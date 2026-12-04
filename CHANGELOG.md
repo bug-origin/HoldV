@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to **HoldV** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-04
+
+### Added
+- **Seamless `⌘V` Integration (`CGEventTap`)**:
+  - Short tap `⌘V` replays native paste instantaneously (including fast overlapping key lifts and chords).
+  - Hold `⌘V` (~0.22s, configurable) opens the history popover directly at your text caret or mouse cursor.
+  - Keep holding `⌘` and tap `V` repeatedly to cycle through items (`⌘Tab`-style), pasting on `⌘` release.
+  - Backup global hotkey (`⌥V`, customizable via live recorder) and left-click menu bar popover trigger.
+- **Borderless Misty Frosted-Glass UI**:
+  - Softly feathered `NSVisualEffectView` glass surfaces with zero hard boundaries, origin-aware GPU CoreAnimation transitions, tactile pointer-down press feedback, and full Reduced Motion support.
+  - Modern split-sidebar Preferences window with interactive drag-to-authorize Accessibility floating helper docked beneath System Settings.
+- **Universal Capture & Rich Side Quick Peek**:
+  - Captures plain text, rich text (RTF/RTFD/HTML), code/JSON, URLs, colors (HEX/RGB/HSL + native `NSColor`), images (PNG/TIFF/JPEG/GIF/WebP/HEIC/vector PDF + WeChat/chat-app temp image promotion), and local files/folders.
+  - Automatic side preview powered by `QuickLookThumbnailing`, `PDFKit`, `AVFoundation` (with inline audio audition), `ImageIO`, safe UTF-8 code/text file reading, folder contents inspection, pretty-printed JSON, inline SVG, and Base64 Data-URI images.
+- **120Hz High-Performance Engine**:
+  - Cached search results with `O(1)` ID lookups, precomputed `RowViewModel` + `.equatable()` row diffing, off-main-thread `@concurrent` thumbnail/PDF/folder decoding, and progressive virtual paging.
+- **Local-First Persistence & Privacy**:
+  - Zero third-party dependencies, 100% offline SQLite (WAL) storage with SHA-256 content-addressed blobs, deduplication, pin protection, and 4.5s `⌘Z` delete undo.
+  - Automatic filtering of `nspasteboard.org` concealed/transient markers and default password managers.

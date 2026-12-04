@@ -1,0 +1,205 @@
+import Foundation
+
+public struct SearchMatch: Identifiable, Equatable, Sendable {
+    public var id: UUID { item.id }
+    public let item: ClipboardItem
+    public let score: Int
+    public let titleHighlightRanges: [Range<String.Index>]
+
+    public init(
+        item: ClipboardItem,
+        score: Int,
+        titleHighlightRanges: [Range<String.Index>]
+    ) {
+        self.item = item
+        self.score = score
+        self.titleHighlightRanges = titleHighlightRanges
+    }
+}
+
+/// Fast, zero-jank search engine combining prefix, substring, multi-token,
+/// source-app/type alias matching, and ordered fuzzy subsequence scoring.
+public enum FuzzySearchEngine {
+
+    public static func search(
+        items: [ClipboardItem],
+        query: String,
+        category: CategoryFilter
+    ) -> [SearchMatch] {
+        let filteredByCategory = items.filter { category.matches($0) }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !trimmed.isEmpty else {
+            return filteredByCategory.map {
+                SearchMatch(item: $0, score: 0, titleHighlightRanges: [])
+            }
+        }
+
+        let tokens = trimmed
+            .split(whereSeparator: \.isWhitespace)
+            .map { String($0).lowercased() }
+
+        var results: [SearchMatch] = []
+        results.reserveCapacity(min(filteredByCategory.count, 64))
+
+        for item in filteredByCategory {
+            if let match = evaluate(item: item, fullQuery: trimmed.lowercased(), tokens: tokens) {
+                results.append(match)
+            }
+        }
+
+        results.sort { lhs, rhs in
+            if lhs.score != rhs.score {
+                return lhs.score > rhs.score
+            }
+            if lhs.item.isPinned != rhs.item.isPinned {
+                return lhs.item.isPinned && !rhs.item.isPinned
+            }
+            return lhs.item.updatedAt > rhs.item.updatedAt
+        }
+
+        return results
+    }
+
+    private static func evaluate(
+        item: ClipboardItem,
+        fullQuery: String,
+        tokens: [String]
+    ) -> SearchMatch? {
+        let title = item.title
+        let bodyLower = item.plainText.lowercased()
+        let appLower = (item.sourceAppName ?? "").lowercased()
+        let aliases = item.kind.searchAliases
+
+        // Every whitespace-separated token must match somewhere (title, body, app name, or kind alias).
+        var totalScore = 0
+        var highlightRanges: [Range<String.Index>] = []
+
+        // Bonus for full-phrase match
+        if let exactRange = title.range(of: fullQuery, options: [.caseInsensitive, .diacriticInsensitive]) {
+            totalScore += exactRange.lowerBound == title.startIndex ? 300 : 200
+            highlightRanges.append(exactRange)
+        } else if bodyLower.contains(fullQuery) {
+            totalScore += 140
+        }
+
+        for token in tokens {
+            if let tokenRange = title.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) {
+                totalScore += tokenRange.lowerBound == title.startIndex ? 120 : 85
+                highlightRanges.append(tokenRange)
+                continue
+            }
+
+            if bodyLower.contains(token) {
+                totalScore += 65
+                continue
+            }
+
+            if !appLower.isEmpty && appLower.contains(token) {
+                totalScore += 55
+                continue
+            }
+
+            if aliases.contains(where: { $0.contains(token) }) {
+                totalScore += 45
+                continue
+            }
+
+            // Fall back to ordered fuzzy subsequence against title or app name
+            if let (fuzzyScore, ranges) = fuzzySubsequenceMatch(query: token, in: title) {
+                totalScore += fuzzyScore
+                highlightRanges.append(contentsOf: ranges)
+                continue
+            }
+
+            if !appLower.isEmpty, fuzzySubsequenceMatch(query: token, in: appLower) != nil {
+                totalScore += 25
+                continue
+            }
+
+            // Token didn't match anywhere -> exclude item
+            return nil
+        }
+
+        // Gentle tie-breaker bonus for pinned & frequently used items
+        if item.isPinned {
+            totalScore += 15
+        }
+        totalScore += min(item.useCount * 2, 20)
+
+        let mergedRanges = mergeRanges(highlightRanges, in: title)
+        return SearchMatch(
+            item: item,
+            score: totalScore,
+            titleHighlightRanges: mergedRanges
+        )
+    }
+
+    /// Ordered character subsequence matcher with word-boundary & adjacency bonuses.
+    private static func fuzzySubsequenceMatch(
+        query: String,
+        in target: String
+    ) -> (score: Int, ranges: [Range<String.Index>])? {
+        guard !query.isEmpty, query.count <= 48, !target.isEmpty else { return nil }
+
+        let queryChars = Array(query.lowercased())
+        var qIndex = 0
+        var ranges: [Range<String.Index>] = []
+        var score = 0
+        var previousMatchedIndex: String.Index?
+        var previousChar: Character?
+
+        var currentIndex = target.startIndex
+        while currentIndex < target.endIndex && qIndex < queryChars.count {
+            let char = target[currentIndex]
+            let lowered = Character(String(char).lowercased())
+            let nextIndex = target.index(after: currentIndex)
+
+            if lowered == queryChars[qIndex] {
+                ranges.append(currentIndex..<nextIndex)
+                score += 8
+
+                if let prev = previousMatchedIndex, target.index(after: prev) == currentIndex {
+                    score += 10 // Consecutive match bonus
+                }
+                if previousChar == nil || previousChar == " " || previousChar == "/" || previousChar == "." || previousChar == "_" || previousChar == "-" {
+                    score += 8 // Word boundary bonus
+                }
+
+                previousMatchedIndex = currentIndex
+                qIndex += 1
+            }
+
+            previousChar = char
+            currentIndex = nextIndex
+        }
+
+        guard qIndex == queryChars.count else { return nil }
+        // Require reasonable compactness so very long strings don't produce noisy matches
+        let densityPenalty = max(0, (target.count - queryChars.count) / 20)
+        return (max(10, score - densityPenalty), ranges)
+    }
+
+    private static func mergeRanges(
+        _ ranges: [Range<String.Index>],
+        in string: String
+    ) -> [Range<String.Index>] {
+        let valid = ranges
+            .filter { $0.lowerBound >= string.startIndex && $0.upperBound <= string.endIndex && $0.lowerBound < $0.upperBound }
+            .sorted { $0.lowerBound < $1.lowerBound }
+
+        guard !valid.isEmpty else { return [] }
+        var merged: [Range<String.Index>] = [valid[0]]
+
+        for range in valid.dropFirst() {
+            let lastIndex = merged.count - 1
+            if range.lowerBound <= merged[lastIndex].upperBound {
+                let upper = max(merged[lastIndex].upperBound, range.upperBound)
+                merged[lastIndex] = merged[lastIndex].lowerBound..<upper
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+}

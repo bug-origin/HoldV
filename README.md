@@ -1,0 +1,125 @@
+<div align="center">
+  <img src="docs/assets/icon.png" width="96" height="96" alt="HoldV Icon" />
+  <h1>HoldV</h1>
+  <p><strong>Short tap <code>⌘V</code> to paste. Hold <code>⌘V</code> to browse your clipboard history.</strong></p>
+  <p>A borderless, misty frosted-glass native macOS clipboard manager built in pure Swift 6 with zero third-party dependencies.</p>
+
+  <p>
+    <a href="https://github.com/bug-origin/HoldV/releases/latest"><img src="https://img.shields.io/github/v/release/bug-origin/HoldV?color=10B981&label=Download" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
+    <img src="https://img.shields.io/badge/Swift-6.2%2B-F05138?logo=swift&logoColor=white" alt="Swift 6.2+" />
+    <img src="https://img.shields.io/badge/Dependencies-Zero-10B981" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/License-MIT-3B82F6" alt="MIT License" />
+  </p>
+
+  <p><strong>English</strong> · <a href="README_CN.md">简体中文</a></p>
+</div>
+
+---
+
+## Why HoldV?
+
+Most clipboard managers force you to memorize a new shortcut, open a heavy window in the middle of your screen, and interrupt your flow. **HoldV** disappears into the shortcut you already press a hundred times a day:
+
+- **One-Key Muscle Memory (`⌘V`)**:
+  - **Short tap `⌘V`**: Pastes your latest item instantaneously — zero popup, zero delay, zero disruption.
+  - **Hold `⌘V` (~0.22s)**: A tiny, borderless misty frosted-glass list materializes **right at your text caret** (falling back seamlessly to your mouse cursor).
+  - **`⌘Tab`-style Rapid Cycling**: Keep holding `⌘` and tap `V` repeatedly to step through recent copies, then release `⌘` to paste immediately.
+  - Always ships with a zero-permission backup hotkey (`⌥V`, customizable) and left-click menu bar access.
+- **Zero-Friction, Borderless Craft**:
+  - Softly feathered `NSVisualEffectView` mist with zero hard edges or visual clutter, GPU-composited enter/exit motion, tactile pointer-down feedback, and full Reduce Motion support.
+  - Single-click any item to paste immediately, type directly to fuzzy-search across text/apps/types, or click the inline pin icon to keep favorites forever.
+- **Universal Format Capture & Instant Side Preview**:
+  - Pause gently on any rich item to see an ethereal side preview card — powered exclusively by native macOS `QuickLookThumbnailing`, `PDFKit`, `AVFoundation`, and `ImageIO`.
+- **120Hz Locked Performance**:
+  - Cached `O(1)` search indexes, precomputed `Equatable` row models, progressive virtual paging, and 100% off-main-thread `@concurrent` thumbnail/PDF/folder decoding keep scrolling silky smooth even with thousands of items.
+- **100% Local & Trustworthy**:
+  - Zero network calls, zero telemetry, local SQLite (WAL) + SHA-256 content-addressed blobs, automatic password-manager & `nspasteboard.org` privacy-marker filtering. See [SECURITY.md](SECURITY.md).
+
+---
+
+## Universal Format & Preview Matrix
+
+| Content Type | Capture & Restore | Live Preview |
+|---|---|---|
+| **Plain & Rich Text** (`RTF` / `RTFD` / `HTML`) | Preserves original formatting; `⇧↩` or `⌥+Click` strips formatting | Rendered rich text or scrollable prose |
+| **Code & JSON** | Preserves exact text | Monospace code preview + automatic **pretty-printed JSON** |
+| **Colors** (`HEX` / `RGB` / `HSL` / `NSColor`) | Captures text literals & macOS Color Panel swatches | Color swatch + 1-click copy for **HEX / RGB / HSL** |
+| **URLs & Links** | Captures text & `public.url` | Domain highlight + `⌘O` to open in browser |
+| **Images & Vectors** (`PNG` / `JPG` / `HEIC` / `WebP` / `GIF` / `TIFF` / `RAW` / `SVG` / `PDF` / `Data-URI`) | EXIF-oriented lossless storage, including chat-app cached photos (WeChat, etc.) | Crisp list thumbnails + high-res side preview & dimensions |
+| **PDF Documents** | File reference (`↩`) or POSIX path (`⇧↩`) | `PDFKit` page-1 preview + total page count |
+| **Videos** (`MP4` / `MOV` / `MKV` / `WebM`…) | File reference (`↩`) or path (`⇧↩`) | `AVFoundation` video frame + duration & resolution |
+| **Audio** (`MP3` / `M4A` / `WAV` / `FLAC`…) | File reference (`↩`) or path (`⇧↩`) | Album art / waveform + **inline quiet audition player** |
+| **Office, iWork, Design & 3D** (`DOCX` / `XLSX` / `PPTX` / `Pages` / `Keynote` / `PSD` / `AI` / `Sketch` / `USDZ` / Fonts) | File reference (`↩`) or path (`⇧↩`) | Native macOS **Quick Look** rendered preview |
+| **Code / Text Files & Folders** | File/folder reference (`↩`) or path (`⇧↩`) | Safe UTF-8 file content preview; live folder contents list |
+
+---
+
+## Shortcuts & Gestures
+
+| Action | Shortcut / Gesture |
+|---|---|
+| Normal paste (latest copy) | Short tap `⌘V` |
+| Open history at cursor | **Hold `⌘V` (~0.22s)** · or `⌥V` · or left-click menu bar icon |
+| Quick cycle & paste (`⌘Tab` style) | Hold `⌘` + tap `V` repeatedly, release `⌘` |
+| Paste selected item | Single-click · `↩` · `⌘1`–`⌘9` |
+| Paste as plain text / file path | `⌥+Click` · `⇧↩` · `⇧⌘1`–`⇧⌘9` |
+| Copy without auto-pasting | `⌘C` |
+| Pin / Unpin favorite | Click inline pin icon · `⌘P` |
+| Delete item (with 4.5s Undo) | `⌘⌫` (then `⌘Z` to undo) |
+| Open link / Reveal file in Finder | `⌘O` |
+| Open Preferences | `⌘,` · `···` menu · right-click menu bar icon |
+
+---
+
+## Download & Install
+
+### Pre-built Release (Recommended)
+Download the latest **`HoldV-1.0.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
+
+### Build from Source
+
+#### Requirements
+- **Runtime**: macOS 14.0 (Sonoma) or newer (Apple Silicon)
+- **Build from source**: Swift 6.2+ / Xcode 26+
+
+```bash
+git clone https://github.com/bug-origin/HoldV.git
+cd HoldV
+
+# Run Swift Testing unit tests (HoldVCore)
+swift test
+
+# Build Release binary and create build/HoldV.app
+chmod +x scripts/build_app.sh
+./scripts/build_app.sh
+
+# Launch HoldV
+open build/HoldV.app
+
+# Optional: build DMG/ZIP release artifacts or install into /Applications
+./scripts/build_app.sh --dmg
+./scripts/build_app.sh --install
+```
+
+### Accessibility Setup (Drag-to-Authorize)
+
+To enable **Hold `⌘V`**, **exact caret positioning**, and **instant auto-paste**, HoldV needs macOS Accessibility permission:
+
+1. Click the prompt inside HoldV (or **Preferences → Privacy & Permissions → Drag to Authorize**).
+2. macOS **System Settings → Privacy & Security → Accessibility** opens automatically alongside a tiny floating HoldV drag card right beneath it.
+3. Drag the **HoldV** icon straight up into the Accessibility list — HoldV detects the grant immediately and activates with no restart required.
+
+> **Tip for unsigned community builds**: If macOS Gatekeeper blocks a freshly downloaded build, run `xattr -cr /Applications/HoldV.app` once in Terminal before opening.
+
+---
+
+## Privacy & Security
+
+HoldV never connects to the internet. Your history lives strictly in `~/Library/Application Support/HoldV/` and password managers / concealed pasteboard entries are skipped automatically. Read [SECURITY.md](SECURITY.md) for full details.
+
+## Contributing & License
+
+Contributions are warmly welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+Released under the [MIT License](LICENSE).

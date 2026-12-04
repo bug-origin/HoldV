@@ -1,0 +1,88 @@
+import AppKit
+import HoldVCore
+import Foundation
+import os
+import ServiceManagement
+
+final class PreferencesStore {
+    private let defaults: UserDefaults
+    private let storageKey = "com.holdv.preferences.v1"
+    private let logger = Logger(subsystem: "com.holdv.app", category: "Preferences")
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> AppPreferences {
+        guard let data = defaults.data(forKey: storageKey) else {
+            return AppPreferences()
+        }
+        do {
+            return try JSONDecoder().decode(AppPreferences.self, from: data)
+        } catch {
+            logger.error("Failed to decode preferences, using defaults: \(error.localizedDescription, privacy: .public)")
+            return AppPreferences()
+        }
+    }
+
+    func save(_ preferences: AppPreferences) {
+        do {
+            let data = try JSONEncoder().encode(preferences)
+            defaults.set(data, forKey: storageKey)
+        } catch {
+            logger.error("Failed to persist preferences: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Launch at Login
+
+    var isLaunchAtLoginEnabled: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    @discardableResult
+    func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            return true
+        } catch {
+            logger.error("Launch at login update failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+}
+
+enum AccessibilityService {
+    static var isTrusted: Bool {
+        AXIsProcessTrusted()
+    }
+
+    @discardableResult
+    static func requestPromptIfNeeded() -> Bool {
+        // Use string literal directly to avoid Swift 6 global var concurrency warning on kAXTrustedCheckOptionPrompt
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    static func openSystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+enum Haptics {
+    static func tap(enabled: Bool) {
+        guard enabled else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
+    static func commit(enabled: Bool) {
+        guard enabled else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+    }
+}
