@@ -75,7 +75,7 @@
 ## 下载与安装
 
 ### 直接下载安装包（推荐）
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载最新的 **`HoldV-1.0.0-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.0.0-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。
 
 ### 从源码构建与运行
 
@@ -110,7 +110,7 @@ open build/HoldV.app
 2. 系统设置会自动跳转至「辅助功能」，同时正下方会飘出小巧的 HoldV 拖拽引导卡。
 3. 按住 **HoldV 图标**直接拖进上方列表即可，授权成功后自动激活并收起，无需重启。
 
-> **关于开源未公证构建**：如果从 GitHub Releases 下载后遇到 macOS Gatekeeper 提示「已损坏或无法验证开发者」，在终端执行一次 `xattr -cr /Applications/HoldV.app` 即可正常打开。
+> **关于自编译未签名版本**：GitHub Releases 发布的官方包已经过 Developer ID 签名与 Apple 公证，可直接打开；若自行无证书编译并分发给他人遇到 Gatekeeper 拦截，在终端执行一次 `xattr -cr /Applications/HoldV.app` 即可。
 
 ---
 

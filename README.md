@@ -75,7 +75,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 ## Download & Install
 
 ### Pre-built Release (Recommended)
-Download the latest **`HoldV-1.0.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
+Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.0.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
 
 ### Build from Source
 
@@ -110,7 +110,7 @@ To enable **Hold `⌘V`**, **exact caret positioning**, and **instant auto-paste
 2. macOS **System Settings → Privacy & Security → Accessibility** opens automatically alongside a tiny floating HoldV drag card right beneath it.
 3. Drag the **HoldV** icon straight up into the Accessibility list — HoldV detects the grant immediately and activates with no restart required.
 
-> **Tip for unsigned community builds**: If macOS Gatekeeper blocks a freshly downloaded build, run `xattr -cr /Applications/HoldV.app` once in Terminal before opening.
+> **Tip for self-built unsigned copies**: Official releases from GitHub Releases are Developer ID–signed and notarized by Apple. If you build locally without a signing identity and share the `.app`, run `xattr -cr /Applications/HoldV.app` once if Gatekeeper blocks it.
 
 ---
 

@@ -121,6 +121,19 @@ else
 fi
 
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+if [[ -n "$NOTARY_PROFILE" && "$SIGN_IDENTITY" != "-" ]]; then
+    echo "==> Notarizing HoldV.app (profile: ${NOTARY_PROFILE})..."
+    APP_NOTARY_ZIP="$BUILD_DIR/HoldV-app-notary.zip"
+    rm -f "$APP_NOTARY_ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$APP_NOTARY_ZIP"
+    xcrun notarytool submit "$APP_NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    rm -f "$APP_NOTARY_ZIP"
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    spctl --assess --type execute --verbose=4 "$APP_BUNDLE"
+fi
+
 echo "==> App bundle ready: $APP_BUNDLE"
 
 if [[ "$PACKAGE_RELEASE" == "true" ]]; then
@@ -158,6 +171,8 @@ if [[ "$PACKAGE_RELEASE" == "true" ]]; then
         echo "==> Submitting DMG for Apple Notarization (profile: ${NOTARY_PROFILE})..."
         xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
         xcrun stapler staple "$DMG_PATH"
+        xcrun stapler validate "$DMG_PATH"
+        spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
     fi
 
     echo "==> Generating SHA-256 checksums..."
