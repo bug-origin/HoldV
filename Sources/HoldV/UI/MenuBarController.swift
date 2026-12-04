@@ -46,7 +46,7 @@ final class MenuBarController: NSObject {
         button.appearsDisabled = appState.isPaused
         button.toolTip = appState.isPaused
             ? "HoldV（已暂停记录 · 点击查看历史，右键打开菜单）"
-            : "HoldV（快捷键 \(appState.preferences.toggleHotKey.displayString) · 点击打开，右键菜单）"
+            : "HoldV（长按 ⌘V 或点击打开 · 右键菜单）"
     }
 
     func triggerCapturePulse() {
@@ -80,7 +80,7 @@ final class MenuBarController: NSObject {
         let menu = NSMenu()
 
         let openItem = NSMenuItem(
-            title: "打开历史列表（\(appState.preferences.toggleHotKey.displayString)）",
+            title: "打开剪贴板历史",
             action: #selector(handleOpenFromMenu),
             keyEquivalent: ""
         )

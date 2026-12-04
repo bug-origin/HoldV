@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import HoldVCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -13,7 +12,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: "通用与快捷键"
+        case .general: "通用"
         case .history: "历史与存储"
         case .privacy: "隐私与权限"
         }
@@ -264,8 +263,8 @@ private struct GeneralSettingsPage: View {
                     cardDivider
                     commandVModeOption(
                         mode: .disabled,
-                        title: "关闭接替（仅使用独立快捷键）",
-                        detail: "完全保留系统原生 ⌘V 行为，仅通过下方独立快捷键呼出"
+                        title: "关闭接替（仅点击菜单栏图标打开）",
+                        detail: "完全保留系统原生 ⌘V 行为，仅通过点击顶部菜单栏图标打开"
                     )
 
                     if appState.preferences.commandVMode == .longPress {
@@ -327,34 +326,9 @@ private struct GeneralSettingsPage: View {
                 }
             }
 
-            // Card 2: Trigger & Feel
+            // Card 2: Panel & Feel
             SettingsCard(title: "呼出与交互手感") {
                 VStack(spacing: 0) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("独立呼出快捷键")
-                                .font(.system(size: 13))
-                            Text("无需辅助功能权限，随时随地都能呼出")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        HotkeyRecorderControl(
-                            spec: Binding(
-                                get: { appState.preferences.toggleHotKey },
-                                set: { newSpec in appState.updatePreferences { $0.toggleHotKey = newSpec } }
-                            )
-                        )
-                        Button("重置") {
-                            appState.updatePreferences { $0.toggleHotKey = .defaultToggle }
-                        }
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-
-                    cardDivider
-
                     HStack {
                         Text("小窗弹出位置")
                             .font(.system(size: 13))
@@ -851,74 +825,4 @@ private struct SidebarVibrancyBackground: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
-}
-
-// MARK: - Live Hotkey Recorder
-
-private struct HotkeyRecorderControl: View {
-    @Binding var spec: HotKeySpec
-    @State private var isRecording = false
-    @State private var monitor: Any?
-
-    var body: some View {
-        Button {
-            if isRecording {
-                stopRecording()
-            } else {
-                startRecording()
-            }
-        } label: {
-            Text(isRecording ? "按下新快捷键…" : spec.displayString)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isRecording ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: 0.75)
-                        }
-                }
-        }
-        .buttonStyle(.plain)
-        .onDisappear {
-            stopRecording()
-        }
-    }
-
-    private func startRecording() {
-        isRecording = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let code = UInt32(event.keyCode)
-            if code == UInt32(kVK_Escape) {
-                stopRecording()
-                return nil
-            }
-
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            var mods = HotKeyModifiers()
-            if flags.contains(.command) { mods.insert(.command) }
-            if flags.contains(.option)  { mods.insert(.option) }
-            if flags.contains(.control) { mods.insert(.control) }
-            if flags.contains(.shift)   { mods.insert(.shift) }
-
-            guard !mods.isEmpty, HotKeySpec.keyCodeLabels[code] != nil else {
-                return nil
-            }
-
-            spec = HotKeySpec(keyCode: code, modifiers: mods)
-            stopRecording()
-            return nil
-        }
-    }
-
-    private func stopRecording() {
-        isRecording = false
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-    }
 }

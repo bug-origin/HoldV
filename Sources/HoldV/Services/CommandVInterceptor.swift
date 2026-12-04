@@ -167,7 +167,7 @@ final class CommandVInterceptor {
             return true
         }
 
-        // Never interfere when user is interacting with HoldV's own Settings window (e.g. Hotkey Recorder)
+        // Never interfere when user is interacting with HoldV's own Settings window
         if NSApp.isActive {
             resetHoldState()
             return true

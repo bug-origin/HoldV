@@ -24,7 +24,7 @@ private struct QuickPeekHostView: View {
             if let item = appState.selectedMatch?.item {
                 QuickPeekView(appState: appState, item: item)
             } else {
-                Color.clear.frame(width: 340, height: 264)
+                Color.clear.frame(width: 392, height: 316)
             }
         }
     }
@@ -33,7 +33,7 @@ private struct QuickPeekHostView: View {
 final class FloatingPanelController: NSObject, NSWindowDelegate {
     static let panelWidth: CGFloat = 320
     private static let mainHalo = GlassSurfaceFactory.mainHaloInset
-    private static let peekSize = NSSize(width: 340, height: 264)
+    static let peekSize = NSSize(width: 392, height: 316)
     private static let peekHalo = GlassSurfaceFactory.peekHaloInset
 
     private let appState: AppState
@@ -51,10 +51,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private var panelAnimationGeneration: Int = 0
     private var peekAnimationGeneration: Int = 0
 
-    // Hold-modifier cycling state (Cmd+Tab-like muscle memory for Cmd+V / Option+V)
-    private var isInitialHotkeyModifierHeld = false
-    private var heldTriggerModifiers: HotKeyModifiers = []
-    private var didCycleWhileHoldingModifier = false
+    // Hold-Command cycling state (Cmd+Tab-like muscle memory for Cmd+V)
+    private var isCommandHeldForCycling = false
+    private var didCycleWhileHoldingCommand = false
     private var lastDismissedAt: Date = .distantPast
 
     var isVisible: Bool {
@@ -63,7 +62,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     var commandVContext: CommandVPanelContext {
         guard isVisible else { return .closed }
-        if isInitialHotkeyModifierHeld && heldTriggerModifiers == [.command] {
+        if isCommandHeldForCycling {
             return .openHoldingCommand
         }
         return .openFreeBrowsing
@@ -85,42 +84,16 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     func handleCommandVOpenPopup() {
         Haptics.tap(enabled: appState.preferences.playHapticFeedback)
         let cmdHeld = NSEvent.modifierFlags.contains(.command)
-        show(
-            anchoredTo: nil,
-            heldModifiers: cmdHeld ? [.command] : []
-        )
+        show(anchoredTo: nil, holdingCommand: cmdHeld)
     }
 
     /// Triggered when user keeps holding Cmd after popup opened and taps V again.
     func handleCommandVCycleNext() {
-        guard isVisible, isInitialHotkeyModifierHeld, heldTriggerModifiers == [.command] else { return }
-        didCycleWhileHoldingModifier = true
+        guard isVisible, isCommandHeldForCycling else { return }
+        didCycleWhileHoldingCommand = true
         appState.isCyclingWithModifier = true
         appState.isQuickPeekVisible = false
         appState.moveSelection(delta: 1, wrap: true)
-    }
-
-    /// Dual-mode global hotkey handler (e.g. Option+V):
-    /// - Quick tap `⌥V`: opens calmly so you can click, search, or arrow-select.
-    /// - Hold `⌥` + tap `V` repeatedly, then release `⌥`: cycles through items and pastes on release (like `⌘Tab`)!
-    func handleGlobalHotkeyTriggered() {
-        if isVisible {
-            if isInitialHotkeyModifierHeld && heldTriggerModifiers == appState.preferences.toggleHotKey.modifiers {
-                didCycleWhileHoldingModifier = true
-                appState.isCyclingWithModifier = true
-                appState.isQuickPeekVisible = false
-                appState.moveSelection(delta: 1, wrap: true)
-            } else {
-                dismiss(immediately: false)
-            }
-        } else {
-            let hotkeyMods = appState.preferences.toggleHotKey.modifiers
-            let pressed = !hotkeyMods.isEmpty && areModifiersPressed(hotkeyMods)
-            show(
-                anchoredTo: nil,
-                heldModifiers: pressed ? hotkeyMods : []
-            )
-        }
     }
 
     /// Toggle anchored cleanly under a specific rect (e.g. menu bar icon left-click) or cursor.
@@ -130,17 +103,16 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         } else {
             // Avoid immediate reopen when mouseDown on the menu bar icon just dismissed the popover
             guard Date().timeIntervalSince(lastDismissedAt) > 0.22 else { return }
-            show(anchoredTo: anchorRect, heldModifiers: [])
+            show(anchoredTo: anchorRect, holdingCommand: false)
         }
     }
 
-    func show(anchoredTo explicitAnchorRect: NSRect?, heldModifiers: HotKeyModifiers) {
+    func show(anchoredTo explicitAnchorRect: NSRect?, holdingCommand: Bool) {
         let panel = ensurePanel()
         appState.prepareForDisplay()
 
-        heldTriggerModifiers = heldModifiers
-        isInitialHotkeyModifierHeld = !heldModifiers.isEmpty
-        didCycleWhileHoldingModifier = false
+        isCommandHeldForCycling = holdingCommand
+        didCycleWhileHoldingCommand = false
 
         let cardSize = NSSize(width: Self.panelWidth, height: appState.preferredPanelHeight)
         let placement: (frame: NSRect, flippedAbove: Bool)
@@ -170,9 +142,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     func dismiss(immediately: Bool) {
         removeEventMonitors()
         hideQuickPeek(immediately: immediately)
-        isInitialHotkeyModifierHeld = false
-        heldTriggerModifiers = []
-        didCycleWhileHoldingModifier = false
+        isCommandHeldForCycling = false
+        didCycleWhileHoldingCommand = false
         appState.handlePanelDidClose()
 
         guard let panel, panel.isVisible else { return }
@@ -406,6 +377,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             p.isOpaque = false
             p.hasShadow = false
             p.hidesOnDeactivate = false
+            p.acceptsMouseMovedEvents = true
             p.contentView = GlassSurfaceFactory.makePanelContentView(
                 rootView: QuickPeekHostView(appState: appState),
                 haloInset: Self.peekHalo,
@@ -484,22 +456,12 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     // MARK: - Modifier Hold & Event Interception
 
-    private func areModifiersPressed(_ required: HotKeyModifiers, in flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> Bool {
-        guard !required.isEmpty else { return false }
-        if required.contains(.command) && !flags.contains(.command) { return false }
-        if required.contains(.option)  && !flags.contains(.option)  { return false }
-        if required.contains(.control) && !flags.contains(.control) { return false }
-        if required.contains(.shift)   && !flags.contains(.shift)   { return false }
-        return true
-    }
-
     private func handleModifierFlagsChanged(_ flags: NSEvent.ModifierFlags) {
-        guard isVisible, isInitialHotkeyModifierHeld else { return }
-        if !areModifiersPressed(heldTriggerModifiers, in: flags) {
-            isInitialHotkeyModifierHeld = false
-            heldTriggerModifiers = []
-            let shouldPasteNow = didCycleWhileHoldingModifier
-            didCycleWhileHoldingModifier = false
+        guard isVisible, isCommandHeldForCycling else { return }
+        if !flags.contains(.command) {
+            isCommandHeldForCycling = false
+            let shouldPasteNow = didCycleWhileHoldingCommand
+            didCycleWhileHoldingCommand = false
             appState.isCyclingWithModifier = false
 
             if shouldPasteNow {

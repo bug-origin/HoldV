@@ -52,6 +52,7 @@ final class AppState {
             if oldValue != isQuickPeekVisible {
                 if !isQuickPeekVisible {
                     MiniAudioPlayer.shared.stop()
+                    InlineVideoPlayerController.shared.stop()
                 }
                 onQuickPeekChanged?(isQuickPeekVisible)
             }
@@ -84,7 +85,6 @@ final class AppState {
     var onLayoutHeightMightChange: (() -> Void)?
     var onQuickPeekChanged: ((Bool) -> Void)?
     var onAcknowledgeSelfWrite: (() -> Void)?
-    var onHotkeyChanged: ((HotKeySpec) -> Void)?
     var onCommandVConfigOrTrustChanged: (() -> Void)?
     var onPauseStateChanged: ((Bool) -> Void)?
     var onNewCapturePulse: (() -> Void)?
@@ -218,6 +218,7 @@ final class AppState {
         isCyclingWithModifier = false
         cancelAutoPeek()
         MiniAudioPlayer.shared.stop()
+        InlineVideoPlayerController.shared.stop()
         isQuickPeekVisible = false
     }
 
@@ -457,6 +458,7 @@ final class AppState {
             try repository.clearUnpinned()
             AssetCache.shared.clearImages()
             FilePreviewService.shared.clearCache()
+            TextPreviewCache.shared.clearCache()
             reloadFromStore()
             onShowToast?("已清空未置顶历史（置顶项已保留）", "trash")
         } catch {
@@ -501,7 +503,6 @@ final class AppState {
     // MARK: - Preferences Updates
 
     func updatePreferences(_ mutate: (inout AppPreferences) -> Void) {
-        let oldHotKey = preferences.toggleHotKey
         let oldCommandVMode = preferences.commandVMode
         let oldMax = preferences.maxHistoryCount
         let oldRetention = preferences.retentionDays
@@ -509,9 +510,6 @@ final class AppState {
         mutate(&preferences)
         preferencesStore.save(preferences)
 
-        if preferences.toggleHotKey != oldHotKey {
-            onHotkeyChanged?(preferences.toggleHotKey)
-        }
         if preferences.commandVMode != oldCommandVMode {
             onCommandVConfigOrTrustChanged?()
         }
@@ -558,15 +556,14 @@ final class AppState {
 
     // MARK: - Auto-Peek Intelligence
 
+    /// Auto-previews every previewable clipboard item smoothly so the companion card stays rock-steady
+    /// while browsing — heavy players & Quick Look views debounce internally to preserve locked 120Hz hover.
     private func shouldAutoPeek(_ item: ClipboardItem) -> Bool {
-        if item.isImageLike {
-            return true
-        }
         switch item.kind {
-        case .image, .file, .color, .richText:
+        case .image, .file, .color, .richText, .code, .link:
             return true
-        case .code, .link, .text:
-            return item.plainText.count > 26 || item.plainText.contains(where: \.isNewline)
+        case .text:
+            return !item.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -588,11 +585,14 @@ final class AppState {
 
         if isQuickPeekVisible {
             MiniAudioPlayer.shared.stop()
+            if InlineVideoPlayerController.shared.activePath != item.filePaths.first {
+                InlineVideoPlayerController.shared.stop()
+            }
             return
         }
 
         let targetID = item.id
-        let delayMs = (item.isImageLike || item.kind == .file) ? 160 : 400
+        let delayMs = (item.kind == .image || item.kind == .file) ? 120 : 160
         autoPeekTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self,

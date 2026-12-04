@@ -14,11 +14,24 @@ struct FolderChildEntry: Identifiable, Hashable, Sendable {
     let isDirectory: Bool
 }
 
+struct ArchiveEntry: Identifiable, Hashable, Sendable {
+    var id: String { name }
+    let name: String
+    let isDirectory: Bool
+    let uncompressedSize: UInt64
+}
+
 struct RichFilePreview {
     let path: String
+    let exists: Bool
     let category: FilePreviewCategory
+    let detailedBadge: String
     let thumbnail: NSImage?
+    let isAnimatedImage: Bool
+    let isPlayableVideo: Bool
     let textSnippet: String?
+    let fileCodeLanguage: CodeLanguage?
+    let fileTextInsight: TextInsight?
     let pageCount: Int?
     let pixelWidth: Int?
     let pixelHeight: Int?
@@ -27,19 +40,35 @@ struct RichFilePreview {
     let audioArtist: String?
     let folderEntries: [FolderChildEntry]
     let folderTotalCount: Int
+    let archiveEntries: [ArchiveEntry]
+    let archiveTotalCount: Int
+    let archiveTotalUncompressedBytes: UInt64
     let fileSize: Int64
 }
 
-/// Off-main-thread file I/O and rasterization helpers so scrolling & quick-peeking stay locked at 120fps.
+/// Off-main-thread file I/O, rasterization, and pure-Swift ZIP Central Directory parser
+/// so scrolling & quick-peeking stay locked at 120fps.
 nonisolated private enum BackgroundFileWorker {
     struct PDFRenderResult: Sendable {
         let cgImage: CGImage
         let pageCount: Int
     }
 
+    struct ImageInfoResult: Sendable {
+        let width: Int?
+        let height: Int?
+        let isAnimated: Bool
+    }
+
     struct FolderScanResult: Sendable {
         let entries: [FolderChildEntry]
         let totalCount: Int
+    }
+
+    struct ArchiveScanResult: Sendable {
+        let entries: [ArchiveEntry]
+        let totalCount: Int
+        let totalUncompressedBytes: UInt64
     }
 
     @concurrent
@@ -88,15 +117,21 @@ nonisolated private enum BackgroundFileWorker {
     }
 
     @concurrent
-    static func readImagePixelSize(url: URL) async -> (width: Int, height: Int)? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    static func readImageInfo(url: URL) async -> ImageInfoResult {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return ImageInfoResult(width: nil, height: nil, isAnimated: false)
+        }
+        let frameCount = CGImageSourceGetCount(source)
+        let isAnimated = frameCount > 1
+
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int else {
-            return nil
+            return ImageInfoResult(width: nil, height: nil, isAnimated: isAnimated)
         }
         let orientation = (props[kCGImagePropertyOrientation] as? Int) ?? 1
-        return (5...8).contains(orientation) ? (h, w) : (w, h)
+        let dims = (5...8).contains(orientation) ? (h, w) : (w, h)
+        return ImageInfoResult(width: dims.0, height: dims.1, isAnimated: isAnimated)
     }
 
     @concurrent
@@ -115,6 +150,24 @@ nonisolated private enum BackgroundFileWorker {
             }
         }
         return nil
+    }
+
+    @concurrent
+    static func analyzeTextFileSnippet(_ snippet: String, fileExtension: String) async -> TextInsight {
+        let lower = fileExtension.lowercased()
+        if lower == "csv" || lower == "tsv", let table = TextSemanticAnalyzer.parseCSVTable(snippet) {
+            return .csvTable(table)
+        }
+        if lower == "json" || lower == "jsonc", let json = TextSemanticAnalyzer.parsePrettyJSON(snippet) {
+            return .json(pretty: json.pretty, summary: json.summary)
+        }
+        if lower == "md" || lower == "markdown" {
+            return .markdown(headingCount: 1, hasCodeBlocks: snippet.contains("```"))
+        }
+        if let lang = CodeLanguage.from(fileExtension: lower) {
+            return .code(lang)
+        }
+        return TextSemanticAnalyzer.analyze(text: snippet, kind: .text)
     }
 
     @concurrent
@@ -144,10 +197,119 @@ nonisolated private enum BackgroundFileWorker {
         }
         return FolderScanResult(entries: entries, totalCount: sorted.count)
     }
+
+    /// Zero-subprocess, O(entries) ZIP Central Directory parser (reads only the tail of the file).
+    @concurrent
+    static func inspectZipArchive(url: URL, maxEntries: Int) async -> ArchiveScanResult? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+
+        guard let fileSize = try? handle.seekToEnd(), fileSize >= 22 else { return nil }
+
+        // Read up to 65KB + 22 bytes from end to locate End of Central Directory (0x06054b50)
+        let tailReadSize = min(fileSize, UInt64(65_557))
+        let tailStart = fileSize - tailReadSize
+        do {
+            try handle.seek(toOffset: tailStart)
+        } catch {
+            return nil
+        }
+        guard let tailData = try? handle.read(upToCount: Int(tailReadSize)),
+              tailData.count >= 22 else {
+            return nil
+        }
+
+        // Scan backwards for EOCD signature: 0x50 0x4b 0x05 0x06
+        var eocdOffset: Int?
+        let minOffset = tailData.count - 22
+        for pos in stride(from: minOffset, through: 0, by: -1) {
+            if tailData[pos] == 0x50 && tailData[pos + 1] == 0x4b
+                && tailData[pos + 2] == 0x05 && tailData[pos + 3] == 0x06 {
+                eocdOffset = pos
+                break
+            }
+        }
+        guard let eocd = eocdOffset else { return nil }
+
+        let cdSize = UInt64(readUInt32LE(tailData, at: eocd + 12))
+        let cdOffset = UInt64(readUInt32LE(tailData, at: eocd + 16))
+        guard cdSize > 0, cdSize <= 8_388_608, cdOffset + cdSize <= fileSize else {
+            return nil
+        }
+
+        do {
+            try handle.seek(toOffset: cdOffset)
+        } catch {
+            return nil
+        }
+        guard let cdData = try? handle.read(upToCount: Int(cdSize)),
+              cdData.count >= 46 else {
+            return nil
+        }
+
+        var entries: [ArchiveEntry] = []
+        var totalCount = 0
+        var totalUncompressed: UInt64 = 0
+        var cursor = 0
+
+        while cursor + 46 <= cdData.count {
+            guard cdData[cursor] == 0x50 && cdData[cursor + 1] == 0x4b
+                && cdData[cursor + 2] == 0x01 && cdData[cursor + 3] == 0x02 else {
+                break
+            }
+
+            let uncompressedSize = UInt64(readUInt32LE(cdData, at: cursor + 24))
+            let nameLen = Int(readUInt16LE(cdData, at: cursor + 28))
+            let extraLen = Int(readUInt16LE(cdData, at: cursor + 30))
+            let commentLen = Int(readUInt16LE(cdData, at: cursor + 32))
+
+            let nameStart = cursor + 46
+            let nameEnd = nameStart + nameLen
+            guard nameEnd <= cdData.count else { break }
+
+            let nameSlice = cdData[nameStart..<nameEnd]
+            if let rawName = String(data: nameSlice, encoding: .utf8),
+               !rawName.hasPrefix("__MACOSX/"),
+               !rawName.hasSuffix("/.DS_Store"),
+               rawName != ".DS_Store" {
+                let isDir = rawName.hasSuffix("/")
+                totalCount += 1
+                totalUncompressed += uncompressedSize
+                if entries.count < maxEntries {
+                    let display = isDir ? String(rawName.dropLast()) : rawName
+                    entries.append(ArchiveEntry(
+                        name: display,
+                        isDirectory: isDir,
+                        uncompressedSize: uncompressedSize
+                    ))
+                }
+            }
+
+            cursor = nameEnd + extraLen + commentLen
+        }
+
+        guard totalCount > 0 else { return nil }
+        return ArchiveScanResult(
+            entries: entries,
+            totalCount: totalCount,
+            totalUncompressedBytes: totalUncompressed
+        )
+    }
+
+    private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
+        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+
+    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+        UInt32(data[offset])
+            | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16)
+            | (UInt32(data[offset + 3]) << 24)
+    }
 }
 
 /// Universal macOS file preview & thumbnail engine combining QuickLookThumbnailing,
-/// PDFKit, AVFoundation, ImageIO, and off-main-thread UTF-8 / directory inspection.
+/// PDFKit, AVFoundation, ImageIO, pure-Swift ZIP inspection, and off-main-thread text analysis.
 final class FilePreviewService {
     static let shared = FilePreviewService()
 
@@ -229,50 +391,97 @@ final class FilePreviewService {
         }
 
         let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension.lowercased()
+        let exists = FileManager.default.fileExists(atPath: path)
         let category = FilePreviewCategory.classify(path: path)
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let detailedBadge = FilePreviewCategory.detailedBadge(forPath: path, category: category)
+        let size = exists
+            ? ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0)
+            : 0
 
-        let preview: RichFilePreview
-        switch category {
-        case .image:
-            async let dims = BackgroundFileWorker.readImagePixelSize(url: url)
-            async let fastThumb = AssetCache.shared.loadImageFileThumbnailAsync(forPath: path, maxPixels: 720)
-            let resolvedDims = await dims
-            let img: NSImage?
-            if let fast = await fastThumb {
-                img = fast
-            } else {
-                img = await generateQuickLookThumbnail(path: path, size: CGSize(width: 600, height: 420))
-            }
-            preview = RichFilePreview(
+        if !exists {
+            return RichFilePreview(
                 path: path,
-                category: .image,
-                thumbnail: img,
+                exists: false,
+                category: .generic,
+                detailedBadge: "文件已移动",
+                thumbnail: nil,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
                 textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: nil,
-                pixelWidth: resolvedDims?.width,
-                pixelHeight: resolvedDims?.height,
+                pixelWidth: nil,
+                pixelHeight: nil,
                 durationSeconds: nil,
                 audioTitle: nil,
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
+                fileSize: 0
+            )
+        }
+
+        let preview: RichFilePreview
+        switch category {
+        case .image:
+            async let imgInfo = BackgroundFileWorker.readImageInfo(url: url)
+            async let fastThumb = AssetCache.shared.loadImageFileThumbnailAsync(forPath: path, maxPixels: 820)
+            let resolvedInfo = await imgInfo
+            let img: NSImage?
+            if let fast = await fastThumb {
+                img = fast
+            } else {
+                img = await generateQuickLookThumbnail(path: path, size: CGSize(width: 680, height: 480))
+            }
+            preview = RichFilePreview(
+                path: path,
+                exists: true,
+                category: .image,
+                detailedBadge: resolvedInfo.isAnimated ? "动图 \(ext.uppercased())" : detailedBadge,
+                thumbnail: img,
+                isAnimatedImage: resolvedInfo.isAnimated,
+                isPlayableVideo: false,
+                textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
+                pageCount: nil,
+                pixelWidth: resolvedInfo.width,
+                pixelHeight: resolvedInfo.height,
+                durationSeconds: nil,
+                audioTitle: nil,
+                audioArtist: nil,
+                folderEntries: [],
+                folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
         case .pdf:
-            let pdfResult = await BackgroundFileWorker.renderPDFThumbnail(path: path, maxDimension: 620)
+            let pdfResult = await BackgroundFileWorker.renderPDFThumbnail(path: path, maxDimension: 680)
             let thumb: NSImage?
             if let cg = pdfResult?.cgImage {
                 thumb = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             } else {
-                thumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 560, height: 420))
+                thumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 640, height: 480))
             }
             preview = RichFilePreview(
                 path: path,
+                exists: true,
                 category: .pdf,
+                detailedBadge: detailedBadge,
                 thumbnail: thumb,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
                 textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: pdfResult?.pageCount,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -281,6 +490,9 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
@@ -290,13 +502,19 @@ final class FilePreviewService {
             if let frame = videoMeta.frame {
                 thumb = frame
             } else {
-                thumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 600, height: 400))
+                thumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 680, height: 440))
             }
             preview = RichFilePreview(
                 path: path,
+                exists: true,
                 category: .video,
+                detailedBadge: detailedBadge,
                 thumbnail: thumb,
+                isAnimatedImage: false,
+                isPlayableVideo: videoMeta.isPlayable,
                 textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: nil,
                 pixelWidth: videoMeta.width,
                 pixelHeight: videoMeta.height,
@@ -305,6 +523,9 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
@@ -318,9 +539,15 @@ final class FilePreviewService {
             }
             preview = RichFilePreview(
                 path: path,
+                exists: true,
                 category: .audio,
+                detailedBadge: detailedBadge,
                 thumbnail: thumb,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
                 textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -329,16 +556,31 @@ final class FilePreviewService {
                 audioArtist: audioMeta.artist,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
         case .textCode:
-            let snippet = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 6144)
+            let snippet = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 8192)
+            let fileLang = CodeLanguage.from(fileExtension: ext)
+            let insight: TextInsight? = if let snippet {
+                await BackgroundFileWorker.analyzeTextFileSnippet(snippet, fileExtension: ext)
+            } else {
+                nil
+            }
             preview = RichFilePreview(
                 path: path,
+                exists: true,
                 category: .textCode,
+                detailedBadge: detailedBadge,
                 thumbnail: nil,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
                 textSnippet: snippet,
+                fileCodeLanguage: fileLang,
+                fileTextInsight: insight,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -347,16 +589,25 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
         case .folder:
-            let scan = await BackgroundFileWorker.inspectFolder(url: url, maxEntries: 10)
+            let scan = await BackgroundFileWorker.inspectFolder(url: url, maxEntries: 14)
             preview = RichFilePreview(
                 path: path,
+                exists: true,
                 category: .folder,
+                detailedBadge: detailedBadge,
                 thumbnail: nil,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
                 textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -365,22 +616,31 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: scan.entries,
                 folderTotalCount: scan.totalCount,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
 
-        case .document, .archive, .generic:
-            let qlThumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 580, height: 420))
-            let fallbackText: String?
-            if qlThumb == nil && category == .generic && size > 0 && size <= 512_000 {
-                fallbackText = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 4096)
-            } else {
-                fallbackText = nil
-            }
+        case .archive:
+            let zipExts: Set<String> = ["zip", "jar", "ipa", "apk", "whl"]
+            let zipScan = zipExts.contains(ext)
+                ? await BackgroundFileWorker.inspectZipArchive(url: url, maxEntries: 14)
+                : nil
+            let qlThumb = (zipScan == nil)
+                ? await generateQuickLookThumbnail(path: path, size: CGSize(width: 600, height: 420))
+                : nil
             preview = RichFilePreview(
                 path: path,
-                category: category,
+                exists: true,
+                category: .archive,
+                detailedBadge: detailedBadge,
                 thumbnail: qlThumb,
-                textSnippet: fallbackText,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
+                textSnippet: nil,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -389,6 +649,42 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
+                archiveEntries: zipScan?.entries ?? [],
+                archiveTotalCount: zipScan?.totalCount ?? 0,
+                archiveTotalUncompressedBytes: zipScan?.totalUncompressedBytes ?? 0,
+                fileSize: size
+            )
+
+        case .document, .generic:
+            let qlThumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 660, height: 480))
+            let fallbackText: String?
+            if qlThumb == nil && category == .generic && size > 0 && size <= 512_000 {
+                fallbackText = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 4096)
+            } else {
+                fallbackText = nil
+            }
+            preview = RichFilePreview(
+                path: path,
+                exists: true,
+                category: category,
+                detailedBadge: detailedBadge,
+                thumbnail: qlThumb,
+                isAnimatedImage: false,
+                isPlayableVideo: false,
+                textSnippet: fallbackText,
+                fileCodeLanguage: nil,
+                fileTextInsight: nil,
+                pageCount: nil,
+                pixelWidth: nil,
+                pixelHeight: nil,
+                durationSeconds: nil,
+                audioTitle: nil,
+                audioArtist: nil,
+                folderEntries: [],
+                folderTotalCount: 0,
+                archiveEntries: [],
+                archiveTotalCount: 0,
+                archiveTotalUncompressedBytes: 0,
                 fileSize: size
             )
         }
@@ -418,8 +714,9 @@ final class FilePreviewService {
         }
     }
 
-    private func loadVideoMetadata(url: URL) async -> (frame: NSImage?, duration: Double?, width: Int?, height: Int?) {
+    private func loadVideoMetadata(url: URL) async -> (frame: NSImage?, duration: Double?, width: Int?, height: Int?, isPlayable: Bool) {
         let asset = AVURLAsset(url: url)
+        let isPlayable = (try? await asset.load(.isPlayable)) ?? false
         let duration = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) }
         let validDuration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
 
@@ -436,7 +733,7 @@ final class FilePreviewService {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 640, height: 420)
+        generator.maximumSize = CGSize(width: 720, height: 480)
         let sampleTime = CMTime(seconds: min(1.0, (validDuration ?? 0) * 0.15), preferredTimescale: 600)
         let frame: NSImage? = if let result = try? await generator.image(at: sampleTime) {
             NSImage(cgImage: result.image, size: NSSize(width: result.image.width, height: result.image.height))
@@ -444,7 +741,7 @@ final class FilePreviewService {
             nil
         }
 
-        return (frame, validDuration, width, height)
+        return (frame, validDuration, width, height, isPlayable)
     }
 
     private func loadAudioMetadata(url: URL) async -> (artwork: NSImage?, duration: Double?, title: String?, artist: String?) {
@@ -488,13 +785,157 @@ final class FilePreviewService {
     }
 }
 
-/// Lightweight inline audio audition player for copied audio files in Quick Peek.
+// MARK: - Single-Instance Inline Video Player Controller (Zero Decoder Leaks)
+
+@Observable
+final class InlineVideoPlayerController {
+    static let shared = InlineVideoPlayerController()
+
+    private(set) var activePath: String?
+    private(set) var player: AVPlayer?
+    private(set) var isPlaying: Bool = false
+    private(set) var isMuted: Bool = true
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var isReady: Bool = false
+
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+
+    private init() {}
+
+    var progress: Double {
+        guard duration > 0.05 else { return 0 }
+        return min(max(currentTime / duration, 0), 1)
+    }
+
+    /// Loads & begins smooth muted loop playback for a single video path; immediately releases any previous player.
+    func activate(path: String) {
+        if activePath == path && player != nil {
+            return
+        }
+        stop()
+        activePath = path
+
+        loadTask = Task { [weak self] in
+            let url = URL(fileURLWithPath: path)
+            let asset = AVURLAsset(url: url)
+            let playable = (try? await asset.load(.isPlayable)) ?? false
+            guard !Task.isCancelled, playable, let self, self.activePath == path else { return }
+
+            let cmDuration = try? await asset.load(.duration)
+            let secs = cmDuration.map(CMTimeGetSeconds) ?? 0
+            guard !Task.isCancelled, self.activePath == path else { return }
+
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 2.0
+
+            let avPlayer = AVPlayer(playerItem: item)
+            avPlayer.isMuted = true
+            avPlayer.actionAtItemEnd = .none
+
+            self.player = avPlayer
+            self.duration = (secs.isFinite && secs > 0) ? secs : 0
+            self.currentTime = 0
+            self.isMuted = true
+            self.isReady = true
+            self.isPlaying = true
+
+            // Loop cleanly when playback reaches end
+            self.endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak avPlayer] _ in
+                MainActor.assumeIsolated {
+                    avPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+                    avPlayer?.play()
+                }
+            }
+
+            // Lightweight 6.5Hz progress ticker (only runs while a video is actively visible)
+            let interval = CMTime(seconds: 0.15, preferredTimescale: 600)
+            self.timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+                let t = CMTimeGetSeconds(time)
+                guard t.isFinite else { return }
+                Task { @MainActor [weak self] in
+                    self?.currentTime = max(0, t)
+                }
+            }
+
+            avPlayer.play()
+        }
+    }
+
+    func togglePlayPause() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func toggleMute() {
+        guard let player else { return }
+        isMuted.toggle()
+        player.isMuted = isMuted
+    }
+
+    func seek(toFraction fraction: Double) {
+        guard let player, duration > 0.05 else { return }
+        let clamped = min(max(fraction, 0), 1)
+        let targetSeconds = clamped * duration
+        currentTime = targetSeconds
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: CMTime(seconds: 0.05, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.05, preferredTimescale: 600))
+    }
+
+    func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        if let player {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            self.player = nil
+        }
+        activePath = nil
+        isPlaying = false
+        isReady = false
+        currentTime = 0
+        duration = 0
+    }
+}
+
+// MARK: - Lightweight Inline Audio Player (with Progress & Seek)
+
 @Observable
 final class MiniAudioPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = MiniAudioPlayer()
 
     private var player: AVAudioPlayer?
     private(set) var playingPath: String?
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+
+    @ObservationIgnored private var progressTimer: Timer?
+
+    var progress: Double {
+        guard duration > 0.05 else { return 0 }
+        return min(max(currentTime / duration, 0), 1)
+    }
 
     func isPlaying(path: String) -> Bool {
         playingPath == path && (player?.isPlaying ?? false)
@@ -513,13 +954,40 @@ final class MiniAudioPlayer: NSObject, AVAudioPlayerDelegate {
         if newPlayer.play() {
             player = newPlayer
             playingPath = path
+            duration = newPlayer.duration
+            currentTime = 0
+            startTimer()
         }
     }
 
+    func seek(path: String, toFraction fraction: Double) {
+        guard playingPath == path, let player, player.duration > 0.05 else { return }
+        let clamped = min(max(fraction, 0), 1)
+        let target = clamped * player.duration
+        player.currentTime = target
+        currentTime = target
+    }
+
     func stop() {
+        progressTimer?.invalidate()
+        progressTimer = nil
         player?.stop()
         player = nil
         playingPath = nil
+        currentTime = 0
+        duration = 0
+    }
+
+    private func startTimer() {
+        progressTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let player = self.player, player.isPlaying else { return }
+                self.currentTime = player.currentTime
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        progressTimer = timer
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {

@@ -21,7 +21,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var appState: AppState?
     private var monitor: PasteboardMonitor?
-    private var hotkeyManager: GlobalHotkeyManager?
     private var commandVInterceptor: CommandVInterceptor?
     private var panelController: FloatingPanelController?
     private var menuBarController: MenuBarController?
@@ -58,9 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             self.monitor = pasteMonitor
 
-            let hotkeys = GlobalHotkeyManager()
-            self.hotkeyManager = hotkeys
-
             let cmdV = CommandVInterceptor(
                 preferencesProvider: { [weak state] in state?.preferences ?? AppPreferences() },
                 panelContextProvider: { [weak panel] in panel?.commandVContext ?? .closed },
@@ -75,12 +71,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             state.onAcknowledgeSelfWrite = { [weak pasteMonitor] in
                 pasteMonitor?.acknowledgeSelfWrite()
-            }
-            state.onHotkeyChanged = { [weak hotkeys, weak panel, weak menuBar] newSpec in
-                hotkeys?.register(newSpec) {
-                    panel?.handleGlobalHotkeyTriggered()
-                }
-                menuBar?.updateIcon(pulsing: false)
             }
             state.onCommandVConfigOrTrustChanged = { [weak cmdV, weak state] in
                 let active = cmdV?.syncWithEnvironment() ?? false
@@ -105,11 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.toastHUD.show(message: message, symbol: symbol)
             }
 
-            // Start monitoring, register global hotkey, and activate Cmd+V takeover if authorized
+            // Start monitoring and activate Cmd+V takeover if authorized
             pasteMonitor.start()
-            hotkeys.register(state.preferences.toggleHotKey) { [weak panel] in
-                panel?.handleGlobalHotkeyTriggered()
-            }
             let cmdVActive = cmdV.syncWithEnvironment()
             state.isCommandVInterceptorActive = cmdVActive
 
@@ -135,10 +122,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .alwaysOpen:
                     readyMsg = "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板"
                 case .disabled:
-                    readyMsg = "HoldV 已就绪 · 按 \(state.preferences.toggleHotKey.displayString) 呼出"
+                    readyMsg = "HoldV 已就绪 · 点击菜单栏图标即可打开历史"
                 }
             } else {
-                readyMsg = "HoldV 已就绪 · 按 \(state.preferences.toggleHotKey.displayString) 呼出（开启辅助功能可长按 ⌘V）"
+                readyMsg = "HoldV 已就绪 · 点击菜单栏图标打开（开启辅助功能可长按 ⌘V）"
             }
 
             toastHUD.show(message: readyMsg, symbol: "doc.on.clipboard")
@@ -161,7 +148,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         accessibilityGuide.dismiss()
         commandVInterceptor?.stop()
         monitor?.stop()
-        hotkeyManager?.teardown()
         try? appState?.repository.collectGarbage()
     }
 }

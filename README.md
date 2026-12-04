@@ -25,12 +25,12 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
   - **Short tap `⌘V`**: Pastes your latest item instantaneously — zero popup, zero delay, zero disruption.
   - **Hold `⌘V` (~0.22s)**: A tiny, borderless misty frosted-glass list materializes **right at your text caret** (falling back seamlessly to your mouse cursor).
   - **`⌘Tab`-style Rapid Cycling**: Keep holding `⌘` and tap `V` repeatedly to step through recent copies, then release `⌘` to paste immediately.
-  - Always ships with a zero-permission backup hotkey (`⌥V`, customizable) and left-click menu bar access.
+  - **Zero extra hotkeys to memorize**: Just Hold `⌘V` (or click the menu bar icon) — nothing else to configure.
 - **Zero-Friction, Borderless Craft**:
   - Softly feathered `NSVisualEffectView` mist with zero hard edges or visual clutter, GPU-composited enter/exit motion, tactile pointer-down feedback, and full Reduce Motion support.
-  - Single-click any item to paste immediately, type directly to fuzzy-search across text/apps/types, or click the inline pin icon to keep favorites forever.
-- **Universal Format Capture & Instant Side Preview**:
-  - Pause gently on any rich item to see an ethereal side preview card — powered exclusively by native macOS `QuickLookThumbnailing`, `PDFKit`, `AVFoundation`, and `ImageIO`.
+  - Single-click any item to paste immediately, type directly to fuzzy-search across text/apps/languages/file types, or click the inline pin icon to keep favorites forever.
+- **Universal Format Capture & Automatic Live Preview**:
+  - Every previewable item auto-previews cleanly beside the list — live muted-loop **inline video playback** (`AVPlayerLayer` with play/pause, unmute & scrub), interactive **Word / Excel / PPT / iWork / 3D / Fonts** (`QLPreviewView`), multi-page scrollable **PDF** (`PDFView`), animated **GIFs**, **20+ language syntax highlighting**, **Markdown**, **CSV/TSV tables**, **JWT & Unix timestamps**, and zero-subprocess **ZIP** tree inspection.
 - **120Hz Locked Performance**:
   - Cached `O(1)` search indexes, precomputed `Equatable` row models, progressive virtual paging, and 100% off-main-thread `@concurrent` thumbnail/PDF/folder decoding keep scrolling silky smooth even with thousands of items.
 - **100% Local & Trustworthy**:
@@ -43,15 +43,15 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 | Content Type | Capture & Restore | Live Preview |
 |---|---|---|
 | **Plain & Rich Text** (`RTF` / `RTFD` / `HTML`) | Preserves original formatting; `⇧↩` or `⌥+Click` strips formatting | Rendered rich text or scrollable prose |
-| **Code & JSON** | Preserves exact text | Monospace code preview + automatic **pretty-printed JSON** |
+| **Code, JSON & Structured Text** | Preserves exact text | **20+ language syntax highlighting**, pretty **JSON**, rendered **Markdown**, **CSV/TSV** tables, **JWT** decoder, **Unix timestamps**, `.env`/headers & severity-colored logs |
 | **Colors** (`HEX` / `RGB` / `HSL` / `NSColor`) | Captures text literals & macOS Color Panel swatches | Color swatch + 1-click copy for **HEX / RGB / HSL** |
-| **URLs & Links** | Captures text & `public.url` | Domain highlight + `⌘O` to open in browser |
-| **Images & Vectors** (`PNG` / `JPG` / `HEIC` / `WebP` / `GIF` / `TIFF` / `RAW` / `SVG` / `PDF` / `Data-URI`) | EXIF-oriented lossless storage, including chat-app cached photos (WeChat, etc.) | Crisp list thumbnails + high-res side preview & dimensions |
-| **PDF Documents** | File reference (`↩`) or POSIX path (`⇧↩`) | `PDFKit` page-1 preview + total page count |
-| **Videos** (`MP4` / `MOV` / `MKV` / `WebM`…) | File reference (`↩`) or path (`⇧↩`) | `AVFoundation` video frame + duration & resolution |
-| **Audio** (`MP3` / `M4A` / `WAV` / `FLAC`…) | File reference (`↩`) or path (`⇧↩`) | Album art / waveform + **inline quiet audition player** |
-| **Office, iWork, Design & 3D** (`DOCX` / `XLSX` / `PPTX` / `Pages` / `Keynote` / `PSD` / `AI` / `Sketch` / `USDZ` / Fonts) | File reference (`↩`) or path (`⇧↩`) | Native macOS **Quick Look** rendered preview |
-| **Code / Text Files & Folders** | File/folder reference (`↩`) or path (`⇧↩`) | Safe UTF-8 file content preview; live folder contents list |
+| **URLs & Links** | Captures text & `public.url` | Domain highlight + query parameter breakdown + `⌘O` to open in browser |
+| **Images, GIFs & Vectors** (`PNG` / `JPG` / `HEIC` / `WebP` / `GIF` / `RAW` / `SVG` / `Data-URI`) | EXIF-oriented lossless storage, including chat-app cached photos | Crisp thumbnails + high-res side preview + **animated GIF playback** |
+| **PDF Documents** | File reference (`↩`) or POSIX path (`⇧↩`) | Native multi-page scrollable **`PDFView`** + page count |
+| **Videos** (`MP4` / `MOV` / `M4V` / `MKV` / `WebM`…) | File reference (`↩`) or path (`⇧↩`) | **Live inline `AVPlayer` playback** (muted loop, play/pause, unmute, scrub bar) |
+| **Audio** (`MP3` / `M4A` / `WAV` / `FLAC`…) | File reference (`↩`) or path (`⇧↩`) | Album art / waveform + **inline player with progress scrubber** |
+| **Word, Excel, PPT, iWork, Design & 3D** (`DOCX` / `XLSX` / `PPTX` / `Pages` / `Numbers` / `Keynote` / `PSD` / `USDZ` / Fonts) | File reference (`↩`) or path (`⇧↩`) | Interactive multi-page / multi-sheet native **Quick Look (`QLPreviewView`)** |
+| **Source Files, Folders & ZIP Archives** | File/folder reference (`↩`) or path (`⇧↩`) | Syntax-highlighted code, live CSV/Markdown, folder listings & **zero-extraction ZIP tree** |
 
 ---
 
@@ -60,7 +60,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 | Action | Shortcut / Gesture |
 |---|---|
 | Normal paste (latest copy) | Short tap `⌘V` |
-| Open history at cursor | **Hold `⌘V` (~0.22s)** · or `⌥V` · or left-click menu bar icon |
+| Open history at cursor | **Hold `⌘V` (~0.22s)** · or left-click menu bar icon |
 | Quick cycle & paste (`⌘Tab` style) | Hold `⌘` + tap `V` repeatedly, release `⌘` |
 | Paste selected item | Single-click · `↩` · `⌘1`–`⌘9` |
 | Paste as plain text / file path | `⌥+Click` · `⇧↩` · `⇧⌘1`–`⇧⌘9` |
@@ -75,7 +75,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 ## Download & Install
 
 ### Pre-built Release (Recommended)
-Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.0.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
+Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
 
 ### Build from Source
 

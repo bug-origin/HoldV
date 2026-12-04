@@ -97,48 +97,7 @@ public enum ContentClassifier {
     }
 
     public static func looksLikeCode(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 6 else { return false }
-
-        // Valid JSON object or array
-        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
-            || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
-            if let data = trimmed.data(using: .utf8),
-               (try? JSONSerialization.jsonObject(with: data)) != nil {
-                return true
-            }
-        }
-
-        // Strong single-line shell / SQL / code prefixes
-        let strongPrefixes = [
-            "#!/", "import ", "export ", "func ", "struct ", "class ", "enum ",
-            "const ", "let ", "var ", "function ", "async ", "def ", "fn ",
-            "SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
-            "git ", "docker ", "kubectl ", "curl ", "swift ", "npm ", "pnpm ", "yarn ", "brew ", "ssh "
-        ]
-        for prefix in strongPrefixes where trimmed.hasPrefix(prefix) {
-            return true
-        }
-
-        // Structural code signal scoring for multi-line snippets
-        let lines = trimmed.split(whereSeparator: \.isNewline)
-        guard lines.count >= 2 else {
-            return trimmed.contains("=>") || trimmed.contains("();") || trimmed.contains("::")
-        }
-
-        var score = 0
-        if trimmed.contains("{") && trimmed.contains("}") { score += 2 }
-        if trimmed.contains(";") { score += 1 }
-        if trimmed.contains("->") || trimmed.contains("=>") { score += 2 }
-        if trimmed.contains("==") || trimmed.contains("!=") { score += 1 }
-        if trimmed.contains("()") || trimmed.contains("):") { score += 1 }
-        if lines.contains(where: { $0.hasPrefix("    ") || $0.hasPrefix("\t") || $0.hasPrefix("  ") }) {
-            score += 1
-        }
-        if trimmed.contains("//") || trimmed.contains("/*") || trimmed.contains("# ") {
-            score += 1
-        }
-        return score >= 3
+        TextSemanticAnalyzer.detectCodeLanguage(text) != nil
     }
 
     // MARK: - Private Color Parsers

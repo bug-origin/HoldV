@@ -309,14 +309,132 @@ struct FuzzySearchEngineTests {
 
 @Suite("Preferences Compatibility")
 struct PreferencesCompatibilityTests {
-    @Test("Decodes legacy preferences JSON cleanly with Command+V defaults")
+    @Test("Decodes legacy preferences JSON cleanly even with removed toggleHotKey field")
     func decodesLegacyPreferences() throws {
-        let legacyJSON = #"{"autoPasteOnSelect": true, "maxHistoryCount": 500}"#
+        let legacyJSON = #"{"toggleHotKey": {"keyCode": 9, "modifiers": 2}, "autoPasteOnSelect": true, "maxHistoryCount": 500}"#
         let decoded = try JSONDecoder().decode(AppPreferences.self, from: Data(legacyJSON.utf8))
         #expect(decoded.commandVMode == .longPress)
         #expect(decoded.commandVLongPressMs == 220)
         #expect(decoded.panelPosition == .atCaretOrCursor)
         #expect(decoded.maxHistoryCount == 500)
+    }
+
+    @Test("Detects 20+ programming, query, markup, and config languages accurately")
+    func detectsRichCodeLanguages() {
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("SELECT id, name FROM users WHERE active = 1") == .sql)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("select * from orders join items on orders.id = items.order_id") == .sql)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("def fib(n):\n    return n if n < 2 else fib(n-1) + fib(n-2)") == .python)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("export interface User {\n  readonly id: string;\n  age: number;\n}") == .typescript)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("pub fn main() {\n    let mut count = 0;\n    println!(\"{}\", count);\n}") == .rust)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("package main\nimport \"fmt\"\nfunc main() {\n    err := run()\n    if err != nil { fmt.Println(err) }\n}") == .go)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nRUN npm ci") == .dockerfile)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("diff --git a/App.swift b/App.swift\n--- a/App.swift\n+++ b/App.swift\n@@ -1,2 +1,2 @@\n-old\n+new") == .diff)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("curl -s https://api.github.com/repos/apple/swift | jq .stargazers_count") == .shell)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("<div class=\"card\">\n  <p>Hello</p>\n</div>") == .html)
+        #expect(TextSemanticAnalyzer.detectCodeLanguage("server:\n  host: 127.0.0.1\n  ports:\n    - 8080") == .yaml)
+    }
+
+    @Test("Recognizes structured text insights: JWT, Unix timestamps, CSV tables, Markdown, .env, UUID, and Email")
+    func detectsSemanticTextInsights() {
+        // JWT
+        let header = Data(#"{"alg":"HS256","typ":"JWT"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let payload = Data(#"{"sub":"user_42","email":"dev@holdv.app","exp":2500000000}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let jwt = "\(header).\(payload).signatureToken123"
+        if case .jwt(let decoded) = TextSemanticAnalyzer.analyze(text: jwt, kind: .text) {
+            #expect(decoded.subject == "dev@holdv.app")
+            #expect(decoded.isExpired == false)
+        } else {
+            Issue.record("Expected JWT insight")
+        }
+
+        // Unix timestamp (10-digit & 13-digit)
+        if case .timestamp(let ts) = TextSemanticAnalyzer.analyze(text: "1733312400", kind: .text) {
+            #expect(ts.precisionLabel == "秒级")
+        } else {
+            Issue.record("Expected 10-digit timestamp insight")
+        }
+        if case .timestamp(let tsMs) = TextSemanticAnalyzer.analyze(text: "1733312400000", kind: .text) {
+            #expect(tsMs.precisionLabel == "毫秒级")
+        } else {
+            Issue.record("Expected 13-digit timestamp insight")
+        }
+
+        // CSV table
+        let csv = "Name,Role,Score\nAlice,Engineer,98\nBob,Designer,95"
+        if case .csvTable(let table) = TextSemanticAnalyzer.analyze(text: csv, kind: .text) {
+            #expect(table.headers == ["Name", "Role", "Score"])
+            #expect(table.rows.count == 2)
+        } else {
+            Issue.record("Expected CSV table insight")
+        }
+
+        // Markdown
+        let md = "# HoldV Notes\n\n- [x] Ship fast\n- **Zero** clutter\n"
+        if case .markdown(let headings, _) = TextSemanticAnalyzer.analyze(text: md, kind: .text) {
+            #expect(headings == 1)
+        } else {
+            Issue.record("Expected Markdown insight")
+        }
+
+        // .env key-value
+        let env = "API_HOST=https://api.holdv.app\nLOG_LEVEL=debug\nPORT=8080"
+        if case .keyValue(let pairs, _) = TextSemanticAnalyzer.analyze(text: env, kind: .text) {
+            #expect(pairs.count == 3)
+        } else {
+            Issue.record("Expected key-value insight")
+        }
+
+        // UUID & Email
+        #expect(TextSemanticAnalyzer.analyze(text: "550e8400-e29b-41d4-a716-446655440000", kind: .text) == .uuid("550e8400-e29b-41d4-a716-446655440000"))
+        #expect(TextSemanticAnalyzer.analyze(text: "hello@holdv.app", kind: .text) == .email("hello@holdv.app"))
+    }
+
+    @Test("Provides detailed Office file badges and semantic search matching")
+    func searchesOfficeAndLanguageAliases() {
+        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Q4.docx") == "Word 文档")
+        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Budget.xlsx") == "Excel 表格")
+        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Deck.pptx") == "PPT 演示")
+
+        let items = [
+            ClipboardItem(
+                contentHash: "doc1",
+                kind: .file,
+                plainText: "/tmp/QuarterlyReport.docx",
+                title: "QuarterlyReport.docx",
+                byteSize: 42_000,
+                filePaths: ["/tmp/QuarterlyReport.docx"]
+            ),
+            ClipboardItem(
+                contentHash: "xls1",
+                kind: .file,
+                plainText: "/tmp/Revenue.xlsx",
+                title: "Revenue.xlsx",
+                byteSize: 18_000,
+                filePaths: ["/tmp/Revenue.xlsx"]
+            ),
+            ClipboardItem(
+                contentHash: "ppt1",
+                kind: .file,
+                plainText: "/tmp/KeynotePitch.pptx",
+                title: "KeynotePitch.pptx",
+                byteSize: 220_000,
+                filePaths: ["/tmp/KeynotePitch.pptx"]
+            ),
+            ClipboardItem(
+                contentHash: "py1",
+                kind: .code,
+                plainText: "def greet(name):\n    print(f'hi {name}')",
+                title: "def greet(name):",
+                byteSize: 38
+            )
+        ]
+
+        #expect(FuzzySearchEngine.search(items: items, query: "word", category: .all).map(\.item.contentHash) == ["doc1"])
+        #expect(FuzzySearchEngine.search(items: items, query: "excel", category: .all).map(\.item.contentHash) == ["xls1"])
+        #expect(FuzzySearchEngine.search(items: items, query: "ppt", category: .all).map(\.item.contentHash) == ["ppt1"])
+        #expect(FuzzySearchEngine.search(items: items, query: "python", category: .all).map(\.item.contentHash) == ["py1"])
     }
 
     @Test("Identifies existing single image files as image-like for thumbnails and preview")

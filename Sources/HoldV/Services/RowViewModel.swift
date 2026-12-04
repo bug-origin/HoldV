@@ -80,15 +80,16 @@ struct RowViewModel: Identifiable, Equatable {
                         : ""
                     return "\(item.filePaths.count) 个项目\(total) · \(time)"
                 }
-                if let fileCat {
+                if let fileCat, let existingPath = singleFilePath {
                     if fileCat == .folder {
                         return "文件夹 · \(time)"
                     }
+                    let detailed = FilePreviewCategory.detailedBadge(forPath: existingPath, category: fileCat)
                     if item.byteSize > 0 {
                         let sizeStr = ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)
-                        return "\(fileCat.displayBadge) · \(sizeStr) · \(time)"
+                        return "\(detailed) · \(sizeStr) · \(time)"
                     }
-                    return "\(fileCat.displayBadge) · \(time)"
+                    return "\(detailed) · \(time)"
                 }
                 if let first = item.filePaths.first {
                     let folder = URL(fileURLWithPath: first).deletingLastPathComponent().lastPathComponent
@@ -103,12 +104,20 @@ struct RowViewModel: Identifiable, Equatable {
                 return "富文本 · \(time)"
 
             case .code:
+                let badge = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .code).badge ?? "代码"
                 if let app = item.sourceAppName, !app.isEmpty {
-                    return "代码 · \(app) · \(time)"
+                    return "\(badge) · \(app) · \(time)"
                 }
-                return "代码 · \(time)"
+                return "\(badge) · \(time)"
 
             case .text:
+                let semantic = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .text).badge
+                if let semantic {
+                    if let app = item.sourceAppName, !app.isEmpty {
+                        return "\(semantic) · \(app) · \(time)"
+                    }
+                    return "\(semantic) · \(time)"
+                }
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(app) · \(time)"
                 }

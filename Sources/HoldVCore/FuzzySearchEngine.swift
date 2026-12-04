@@ -39,11 +39,22 @@ public enum FuzzySearchEngine {
             .split(whereSeparator: \.isWhitespace)
             .map { String($0).lowercased() }
 
+        // Pre-compute once per search whether each token could possibly match a semantic language or file-format alias.
+        // Eliminates O(N) semantic analysis on normal queries like "xcode 986", keeping 1,000-item search under 20ms.
+        let tokenMayMatchSemantic = tokens.map { token in
+            allKnownSemanticKeywords.contains { $0.contains(token) }
+        }
+
         var results: [SearchMatch] = []
         results.reserveCapacity(min(filteredByCategory.count, 64))
 
         for item in filteredByCategory {
-            if let match = evaluate(item: item, fullQuery: trimmed.lowercased(), tokens: tokens) {
+            if let match = evaluate(
+                item: item,
+                fullQuery: trimmed.lowercased(),
+                tokens: tokens,
+                tokenMayMatchSemantic: tokenMayMatchSemantic
+            ) {
                 results.append(match)
             }
         }
@@ -64,14 +75,16 @@ public enum FuzzySearchEngine {
     private static func evaluate(
         item: ClipboardItem,
         fullQuery: String,
-        tokens: [String]
+        tokens: [String],
+        tokenMayMatchSemantic: [Bool]
     ) -> SearchMatch? {
         let title = item.title
         let bodyLower = item.plainText.lowercased()
         let appLower = (item.sourceAppName ?? "").lowercased()
         let aliases = item.kind.searchAliases
+        var lazySemanticTokens: [String]?
 
-        // Every whitespace-separated token must match somewhere (title, body, app name, or kind alias).
+        // Every whitespace-separated token must match somewhere (title, body, app name, or semantic alias).
         var totalScore = 0
         var highlightRanges: [Range<String.Index>] = []
 
@@ -83,7 +96,7 @@ public enum FuzzySearchEngine {
             totalScore += 140
         }
 
-        for token in tokens {
+        for (tokenIdx, token) in tokens.enumerated() {
             if let tokenRange = title.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) {
                 totalScore += tokenRange.lowerBound == title.startIndex ? 120 : 85
                 highlightRanges.append(tokenRange)
@@ -103,6 +116,22 @@ public enum FuzzySearchEngine {
             if aliases.contains(where: { $0.contains(token) }) {
                 totalScore += 45
                 continue
+            }
+
+            // Only run semantic alias extraction when the query token is a known language / format / insight keyword
+            if tokenMayMatchSemantic[tokenIdx] {
+                let extraTokens: [String]
+                if let cached = lazySemanticTokens {
+                    extraTokens = cached
+                } else {
+                    let computed = semanticSearchTokens(for: item)
+                    lazySemanticTokens = computed
+                    extraTokens = computed
+                }
+                if extraTokens.contains(where: { $0.contains(token) }) {
+                    totalScore += 48
+                    continue
+                }
             }
 
             // Fall back to ordered fuzzy subsequence against title or app name
@@ -133,6 +162,42 @@ public enum FuzzySearchEngine {
             score: totalScore,
             titleHighlightRanges: mergedRanges
         )
+    }
+
+    private static let allKnownSemanticKeywords: [String] = {
+        var set = Set<String>([
+            "word", "doc", "docx", "excel", "xls", "xlsx", "ppt", "pptx", "powerpoint",
+            "pages", "numbers", "keynote", "pdf", "文档", "表格", "电子表格", "演示", "幻灯片",
+            "video", "视频", "mp4", "mov", "m4v", "mkv", "avi", "webm",
+            "audio", "music", "音频", "音乐", "mp3", "m4a", "wav", "flac", "aac", "ogg", "aiff",
+            "archive", "zip", "压缩包", "tar", "gz", "tgz", "7z", "rar", "dmg",
+            "markdown", "md", "csv", "tsv", "table",
+            "jwt", "token", "auth", "timestamp", "时间戳", "epoch", "date",
+            "uuid", "guid", "email", "mail", "邮箱", "ip", "ipv4", "网络",
+            "phone", "tel", "手机", "电话", "log", "error", "stack", "日志", "报错",
+            "env", "config", "header", "配置"
+        ])
+        for lang in CodeLanguage.allCases {
+            for token in lang.searchTokens {
+                set.insert(token)
+            }
+        }
+        return Array(set)
+    }()
+
+    private static func semanticSearchTokens(for item: ClipboardItem) -> [String] {
+        switch item.kind {
+        case .file:
+            var out: [String] = []
+            for path in item.filePaths.prefix(5) {
+                out.append(contentsOf: FilePreviewCategory.searchKeywords(forPath: path))
+            }
+            return out
+        case .code, .text:
+            return TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: item.kind).searchTokens
+        default:
+            return []
+        }
     }
 
     /// Ordered character subsequence matcher with word-boundary & adjacency bonuses.

@@ -392,11 +392,11 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         ].contains(ext) {
             return .textCode
         }
-        if ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "iso"].contains(ext) {
+        if ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "iso", "jar", "ipa", "apk", "whl"].contains(ext) {
             return .archive
         }
         if [
-            "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps",
             "pages", "numbers", "key", "rtf", "rtfd", "odt", "ods", "odp", "epub",
             "psd", "ai", "eps", "sketch", "fig", "xd", "usdz", "obj", "stl", "dae",
             "ttf", "otf", "ttc", "woff", "woff2"
@@ -417,6 +417,58 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         case .archive: "压缩包"
         case .document: "文档"
         case .generic: "文件"
+        }
+    }
+
+    /// Rich human-readable format badge for rows & Quick Peek headers (Word / Excel / PPT / Swift / etc.).
+    public static func detailedBadge(forPath path: String, category: FilePreviewCategory? = nil) -> String {
+        let resolved = category ?? classify(path: path)
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        switch ext {
+        case "doc", "docx", "wps": return "Word 文档"
+        case "xls", "xlsx", "et": return "Excel 表格"
+        case "ppt", "pptx", "dps": return "PPT 演示"
+        case "pages": return "Pages 文档"
+        case "numbers": return "Numbers 表格"
+        case "key": return "Keynote 演示"
+        case "pdf": return "PDF 文档"
+        case "rtf", "rtfd": return "富文本文档"
+        case "md", "markdown": return "Markdown"
+        case "csv": return "CSV 表格"
+        case "tsv": return "TSV 表格"
+        case "epub": return "电子书"
+        case "psd", "ai", "sketch", "fig", "xd": return "设计稿"
+        case "usdz", "obj", "stl", "dae": return "3D 模型"
+        case "ttf", "otf", "ttc", "woff", "woff2": return "字体文件"
+        default:
+            if resolved == .textCode, let lang = CodeLanguage.from(fileExtension: ext) {
+                return "\(lang.displayName) 文件"
+            }
+            return resolved.displayBadge
+        }
+    }
+
+    /// Search aliases for a file path so typing "word", "excel", "ppt", "视频", "音频" finds it immediately.
+    public static func searchKeywords(forPath path: String) -> [String] {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        switch ext {
+        case "doc", "docx", "wps": return ["word", "doc", "docx", "文档"]
+        case "xls", "xlsx", "et": return ["excel", "xls", "xlsx", "表格", "电子表格"]
+        case "ppt", "pptx", "dps": return ["ppt", "pptx", "powerpoint", "演示", "幻灯片"]
+        case "pages": return ["pages", "文档"]
+        case "numbers": return ["numbers", "表格"]
+        case "key": return ["keynote", "演示", "幻灯片"]
+        case "pdf": return ["pdf", "文档"]
+        case "mp4", "mov", "m4v", "mkv", "avi", "webm": return ["video", "视频", ext]
+        case "mp3", "m4a", "wav", "flac", "aac", "ogg", "aiff": return ["audio", "music", "音频", "音乐", ext]
+        case "zip", "tar", "gz", "tgz", "7z", "rar", "dmg": return ["archive", "zip", "压缩包", ext]
+        case "md", "markdown": return ["markdown", "md", "文档"]
+        case "csv", "tsv": return ["csv", "tsv", "表格"]
+        default:
+            if let lang = CodeLanguage.from(fileExtension: ext) {
+                return lang.searchTokens
+            }
+            return ext.isEmpty ? [] : [ext]
         }
     }
 }
@@ -462,62 +514,6 @@ public enum PanelPositionMode: String, Codable, Sendable, CaseIterable, Identifi
     }
 }
 
-/// Modifier flags represented independently of Carbon/AppKit headers for pure testing.
-public struct HotKeyModifiers: OptionSet, Codable, Hashable, Sendable {
-    public let rawValue: UInt32
-
-    public init(rawValue: UInt32) {
-        self.rawValue = rawValue
-    }
-
-    public static let command = HotKeyModifiers(rawValue: 1 << 0)
-    public static let option  = HotKeyModifiers(rawValue: 1 << 1)
-    public static let control = HotKeyModifiers(rawValue: 1 << 2)
-    public static let shift   = HotKeyModifiers(rawValue: 1 << 3)
-
-    public var symbolString: String {
-        var result = ""
-        if contains(.control) { result += "⌃" }
-        if contains(.option)  { result += "⌥" }
-        if contains(.shift)   { result += "⇧" }
-        if contains(.command) { result += "⌘" }
-        return result
-    }
-}
-
-/// Global keyboard shortcut specification.
-public struct HotKeySpec: Codable, Equatable, Hashable, Sendable {
-    /// macOS virtual key code (e.g., kVK_ANSI_V = 9).
-    public let keyCode: UInt32
-    public let modifiers: HotKeyModifiers
-
-    public init(keyCode: UInt32, modifiers: HotKeyModifiers) {
-        self.keyCode = keyCode
-        self.modifiers = modifiers
-    }
-
-    /// Default shortcut: Option + V (right next to Cmd + V).
-    public static let defaultToggle = HotKeySpec(keyCode: 9, modifiers: [.option])
-
-    public var keyLabel: String {
-        Self.keyCodeLabels[keyCode] ?? "Key\(keyCode)"
-    }
-
-    public var displayString: String {
-        modifiers.symbolString + keyLabel
-    }
-
-    public static let keyCodeLabels: [UInt32: String] = [
-        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
-        8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
-        16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6",
-        23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0",
-        30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P", 37: "L",
-        38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/",
-        45: "N", 46: "M", 47: ".", 49: "Space", 50: "`"
-    ]
-}
-
 /// Ignored application entry shown in Privacy settings.
 public struct IgnoredApp: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { bundleID }
@@ -542,14 +538,13 @@ public enum CommandVMode: String, Codable, Sendable, CaseIterable, Identifiable 
         switch self {
         case .longPress: "短按正常粘贴，长按 ⌘V 弹出历史（推荐）"
         case .alwaysOpen: "每次按 ⌘V 直接弹出历史小窗"
-        case .disabled: "关闭（仅使用独立快捷键）"
+        case .disabled: "关闭（仅点击菜单栏图标打开）"
         }
     }
 }
 
 /// Persisted user preferences.
 public struct AppPreferences: Codable, Equatable, Sendable {
-    public var toggleHotKey: HotKeySpec
     public var commandVMode: CommandVMode
     public var commandVLongPressMs: Int
     public var panelPosition: PanelPositionMode
@@ -563,7 +558,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var showMenuBarCapturePulse: Bool
 
     public init(
-        toggleHotKey: HotKeySpec = .defaultToggle,
         commandVMode: CommandVMode = .longPress,
         commandVLongPressMs: Int = 220,
         panelPosition: PanelPositionMode = .atCaretOrCursor,
@@ -576,7 +570,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         playHapticFeedback: Bool = true,
         showMenuBarCapturePulse: Bool = true
     ) {
-        self.toggleHotKey = toggleHotKey
         self.commandVMode = commandVMode
         self.commandVLongPressMs = commandVLongPressMs
         self.panelPosition = panelPosition
@@ -593,7 +586,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     // Backward-compatible decoding so existing saved preferences smoothly inherit new defaults.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.toggleHotKey = try c.decodeIfPresent(HotKeySpec.self, forKey: .toggleHotKey) ?? .defaultToggle
         self.commandVMode = try c.decodeIfPresent(CommandVMode.self, forKey: .commandVMode) ?? .longPress
         self.commandVLongPressMs = try c.decodeIfPresent(Int.self, forKey: .commandVLongPressMs) ?? 220
         self.panelPosition = try c.decodeIfPresent(PanelPositionMode.self, forKey: .panelPosition) ?? .atCaretOrCursor

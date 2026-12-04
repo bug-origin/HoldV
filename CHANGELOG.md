@@ -5,6 +5,25 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-04
+
+### Added
+- **20+ Language Code Recognition & Native Syntax Highlighting**:
+  - Automatic detection and single-pass `O(n)` off-main-thread syntax highlighting for JSON, Swift, Python, TypeScript, JavaScript, Go, Rust, C/C++, Java/Kotlin, SQL, Shell/cURL, HTML, CSS, XML, YAML, TOML, Diff, Dockerfile, and GraphQL — for both copied code snippets and copied source files.
+- **Smart Semantic Text Recognition & Structured Cards**:
+  - Automatic preview cards for pretty-printed **JSON** (with field/element counts), rendered **Markdown**, scrollable **CSV/TSV spreadsheet tables**, decoded **JWT tokens** (with expiry status), **Unix timestamps** (10/13-digit local + ISO-8601 conversion), **`.env` / HTTP headers**, severity-colored **logs & stack traces**, **URL query parameter breakdowns**, and **Email / UUID / IP / Phone** tokens.
+  - Semantic search aliases: search `word`, `excel`, `ppt`, `python`, `sql`, `json`, `jwt`, `csv`, `视频`, `音频`, `时间戳`, etc. directly from the search box with zero regression on 1,000-item search speed (~24ms).
+- **Live Inline Video Playback & Interactive Office/PDF/Archive Previews**:
+  - **Inline Video Player**: Single-instance `AVPlayerLayer` plays copied videos muted on loop directly inside Quick Peek with Play/Pause, Unmute/Mute, interactive scrub bar, elapsed/total duration, and instant decoder teardown on switch/close.
+  - **Interactive Word / Excel / PPT / iWork / Design / 3D / Fonts**: Out-of-process macOS `QLPreviewView` renders multi-page Word docs, multi-sheet Excel workbooks, PowerPoint decks, Keynote/Pages/Numbers, PSD/AI, USDZ 3D models, and fonts natively — debounced (110ms settle) over instant cached thumbnails to preserve 120Hz scrolling.
+  - **Live Multi-Page PDF**: Native `PDFView` continuous scrolling inside Quick Peek.
+  - **Animated GIF / WebP Playback**, **Audio Scrubbing**, and **Zero-Subprocess ZIP Archive Tree Inspection** (pure-Swift Central Directory reader).
+- **Rock-Steady Universal Auto-Preview**:
+  - Every previewable item auto-previews cleanly in a roomier `392×316` Quick Peek card without panel flickering while hovering across heterogeneous items.
+
+### Changed
+- **Minimalist Single-Shortcut Interaction**: Removed `⌥V` backup global hotkey and custom hotkey recorder UI; HoldV now focuses exclusively on **Hold `⌘V`** + menu bar click.
+
 ## [1.0.0] - 2026-12-04
 
 ### Added
