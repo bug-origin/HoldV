@@ -1,19 +1,28 @@
 import Foundation
 
+public enum SearchMatchSource: Equatable, Sendable {
+    case standard
+    case ocrText(String)
+    case visualTag(String)
+}
+
 public struct SearchMatch: Identifiable, Equatable, Sendable {
     public var id: UUID { item.id }
     public let item: ClipboardItem
     public let score: Int
     public let titleHighlightRanges: [Range<String.Index>]
+    public let matchSource: SearchMatchSource
 
     public init(
         item: ClipboardItem,
         score: Int,
-        titleHighlightRanges: [Range<String.Index>]
+        titleHighlightRanges: [Range<String.Index>],
+        matchSource: SearchMatchSource = .standard
     ) {
         self.item = item
         self.score = score
         self.titleHighlightRanges = titleHighlightRanges
+        self.matchSource = matchSource
     }
 }
 
@@ -82,11 +91,16 @@ public enum FuzzySearchEngine {
         let bodyLower = item.plainText.lowercased()
         let appLower = (item.sourceAppName ?? "").lowercased()
         let aliases = item.kind.searchAliases
+        let ocrRaw = item.ocrText
+        let ocrLower = (ocrRaw?.isEmpty == false) ? ocrRaw!.lowercased() : nil
+        let tagsRaw = item.visualTags
+        let tagsLower = (tagsRaw?.isEmpty == false) ? tagsRaw!.lowercased() : nil
         var lazySemanticTokens: [String]?
 
-        // Every whitespace-separated token must match somewhere (title, body, app name, or semantic alias).
+        // Every whitespace-separated token must match somewhere (title, body, app name, OCR/subtitle, visual tags, or semantic alias).
         var totalScore = 0
         var highlightRanges: [Range<String.Index>] = []
+        var matchSource: SearchMatchSource = .standard
 
         // Bonus for full-phrase match
         if let exactRange = title.range(of: fullQuery, options: [.caseInsensitive, .diacriticInsensitive]) {
@@ -94,6 +108,13 @@ public enum FuzzySearchEngine {
             highlightRanges.append(exactRange)
         } else if bodyLower.contains(fullQuery) {
             totalScore += 140
+        } else if let ocrLower, ocrLower.contains(fullQuery), let ocrRaw {
+            totalScore += 135
+            matchSource = .ocrText(extractSnippet(around: fullQuery, in: ocrRaw))
+        } else if let tagsLower, tagsLower.contains(fullQuery) {
+            totalScore += 115
+            let display = VisionTagDictionary.displayTags(fromSearchableText: tagsRaw, limit: 3).joined(separator: " · ")
+            matchSource = .visualTag(display.isEmpty ? fullQuery : display)
         }
 
         for (tokenIdx, token) in tokens.enumerated() {
@@ -110,6 +131,23 @@ public enum FuzzySearchEngine {
 
             if !appLower.isEmpty && appLower.contains(token) {
                 totalScore += 55
+                continue
+            }
+
+            if let ocrLower, ocrLower.contains(token), let ocrRaw {
+                totalScore += 68
+                if case .standard = matchSource {
+                    matchSource = .ocrText(extractSnippet(around: token, in: ocrRaw))
+                }
+                continue
+            }
+
+            if let tagsLower, tagsLower.contains(token) {
+                totalScore += 58
+                if case .standard = matchSource {
+                    let display = VisionTagDictionary.displayTags(fromSearchableText: tagsRaw, limit: 3).joined(separator: " · ")
+                    matchSource = .visualTag(display.isEmpty ? token : display)
+                }
                 continue
             }
 
@@ -160,8 +198,37 @@ public enum FuzzySearchEngine {
         return SearchMatch(
             item: item,
             score: totalScore,
-            titleHighlightRanges: mergedRanges
+            titleHighlightRanges: mergedRanges,
+            matchSource: matchSource
         )
+    }
+
+    private static func extractSnippet(around needle: String, in haystack: String, maxChars: Int = 34) -> String {
+        let collapsed = haystack
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+        guard let range = collapsed.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else {
+            return String(collapsed.prefix(maxChars)).trimmingCharacters(in: .whitespaces)
+        }
+
+        let leadingContext = 10
+        var start = range.lowerBound
+        for _ in 0..<leadingContext where start > collapsed.startIndex {
+            start = collapsed.index(before: start)
+        }
+
+        var end = start
+        var count = 0
+        while end < collapsed.endIndex && count < maxChars {
+            end = collapsed.index(after: end)
+            count += 1
+        }
+
+        let core = String(collapsed[start..<end]).trimmingCharacters(in: .whitespaces)
+        let prefix = start > collapsed.startIndex ? "…" : ""
+        let suffix = end < collapsed.endIndex ? "…" : ""
+        return "\(prefix)\(core)\(suffix)"
     }
 
     private static let allKnownSemanticKeywords: [String] = {

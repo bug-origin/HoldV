@@ -47,6 +47,7 @@ final class AppState {
 
     var isPanelOpen: Bool = false
     var isCyclingWithModifier: Bool = false
+    private(set) var contentIndexer: MediaContentIndexer?
     var isQuickPeekVisible: Bool = false {
         didSet {
             if oldValue != isQuickPeekVisible {
@@ -105,7 +106,83 @@ final class AppState {
         self.preferencesStore = preferencesStore
         self.autoPasteService = autoPasteService
         self.preferences = preferencesStore.load()
+        self.contentIndexer = MediaContentIndexer { [weak self] result in
+            self?.applyIndexedContent(result)
+        }
         reloadFromStore()
+    }
+
+    var indexedMediaCount: Int {
+        allItems.reduce(0) { count, item in
+            let hasContent = (item.ocrText?.isEmpty == false) || (item.visualTags?.isEmpty == false)
+            return count + (hasContent ? 1 : 0)
+        }
+    }
+
+    func startBackgroundContentBackfill() {
+        contentIndexer?.enqueueBackfill(
+            allItems,
+            blobs: repository.blobs,
+            enabled: preferences.enableMediaContentIndexing
+        )
+    }
+
+    func reindexAllMediaContent() {
+        contentIndexer?.stop()
+        do {
+            try repository.clearAllContentIndexes()
+            reloadFromStore()
+            startBackgroundContentBackfill()
+            onShowToast?("已开始后台重新索引图片、视频与文档", "sparkles")
+        } catch {
+            logger.error("Failed to reset content indexes: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func stopBackgroundServices() {
+        contentIndexer?.stop()
+    }
+
+    private func applyIndexedContent(_ result: IndexedContentResult) {
+        let now = Date()
+        do {
+            try repository.updateContentIndex(
+                id: result.itemID,
+                ocrText: result.ocrText,
+                visualTags: result.visualTags,
+                indexedAt: now
+            )
+        } catch {
+            logger.error("Failed to persist content index: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+
+        guard let idx = allItems.firstIndex(where: { $0.id == result.itemID }) else { return }
+        allItems[idx].ocrText = result.ocrText
+        allItems[idx].visualTags = result.visualTags
+        allItems[idx].contentIndexedAt = now
+
+        // Update cached search & Quick Peek silently without disturbing active browsing or scrolling
+        if !searchQuery.isEmpty {
+            rebuildSearchCache(preferFirstSelection: false)
+        } else if let matchIdx = cachedMatches.firstIndex(where: { $0.item.id == result.itemID }) {
+            let old = cachedMatches[matchIdx]
+            let updatedMatch = SearchMatch(
+                item: allItems[idx],
+                score: old.score,
+                titleHighlightRanges: old.titleHighlightRanges,
+                matchSource: old.matchSource
+            )
+            cachedMatches[matchIdx] = updatedMatch
+            matchByID[result.itemID] = updatedMatch
+            if matchIdx < visibleRows.count {
+                visibleRows[matchIdx] = RowViewModel.build(
+                    from: updatedMatch,
+                    index: matchIdx,
+                    now: lastDisplayTimestamp
+                )
+            }
+        }
     }
 
     // MARK: - O(1) Lookups (Zero Per-Frame Search Work!)
@@ -276,6 +353,13 @@ final class AppState {
             )
             if saved != nil {
                 reloadFromStore()
+                if let saved {
+                    contentIndexer?.enqueueImmediate(
+                        saved,
+                        blobs: repository.blobs,
+                        enabled: preferences.enableMediaContentIndexing
+                    )
+                }
                 if preferences.showMenuBarCapturePulse {
                     onNewCapturePulse?()
                 }
@@ -506,6 +590,7 @@ final class AppState {
         let oldCommandVMode = preferences.commandVMode
         let oldMax = preferences.maxHistoryCount
         let oldRetention = preferences.retentionDays
+        let oldIndexing = preferences.enableMediaContentIndexing
 
         mutate(&preferences)
         preferencesStore.save(preferences)
@@ -516,6 +601,13 @@ final class AppState {
         if preferences.maxHistoryCount != oldMax || preferences.retentionDays != oldRetention {
             try? repository.applyRetention(preferences: preferences)
             reloadFromStore()
+        }
+        if preferences.enableMediaContentIndexing != oldIndexing {
+            if preferences.enableMediaContentIndexing {
+                startBackgroundContentBackfill()
+            } else {
+                contentIndexer?.stop()
+            }
         }
     }
 

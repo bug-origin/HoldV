@@ -100,6 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let cmdVActive = cmdV.syncWithEnvironment()
             state.isCommandVInterceptorActive = cmdVActive
 
+            // Quietly backfill Vision OCR / Scene / Video / Document content indexes after launch settles
+            Task { @MainActor [weak state] in
+                try? await Task.sleep(for: .milliseconds(1200))
+                state?.startBackgroundContentBackfill()
+            }
+
             // Listen system-wide for Accessibility permission changes so toggling HoldV in System Settings
             // activates Cmd+V takeover & auto-paste immediately without restarting.
             accessibilityObserver = DistributedNotificationCenter.default().addObserver(
@@ -146,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
         }
         accessibilityGuide.dismiss()
+        appState?.stopBackgroundServices()
         commandVInterceptor?.stop()
         monitor?.stop()
         try? appState?.repository.collectGarbage()

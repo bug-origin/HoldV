@@ -136,6 +136,19 @@ public final class ClipboardRepository {
         try store.markUsed(id: id, at: now, moveToTop: moveToTop)
     }
 
+    public func updateContentIndex(
+        id: UUID,
+        ocrText: String?,
+        visualTags: String?,
+        indexedAt: Date = Date()
+    ) throws {
+        try store.updateContentIndex(id: id, ocrText: ocrText, visualTags: visualTags, indexedAt: indexedAt)
+    }
+
+    public func clearAllContentIndexes() throws {
+        try store.clearAllContentIndexes()
+    }
+
     /// Deletes the item from SQLite while keeping its blob files intact until GC,
     /// so instant Undo (`restore`) brings back images and rich text losslessly!
     public func delete(id: UUID) throws -> ClipboardItem? {

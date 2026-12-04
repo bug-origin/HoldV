@@ -74,9 +74,24 @@ public final class SQLiteStore {
             use_count INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL,
-            last_used_at REAL
+            last_used_at REAL,
+            ocr_text TEXT,
+            visual_tags TEXT,
+            content_indexed_at REAL
         );
         """)
+
+        // Seamless lossless schema migration for existing v1.0 / v1.1 databases
+        let columns = try existingColumns(in: "clipboard_items")
+        if !columns.contains("ocr_text") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN ocr_text TEXT;")
+        }
+        if !columns.contains("visual_tags") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN visual_tags TEXT;")
+        }
+        if !columns.contains("content_indexed_at") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN content_indexed_at REAL;")
+        }
 
         try execute("""
         CREATE INDEX IF NOT EXISTS idx_items_pin_updated
@@ -115,7 +130,10 @@ public final class SQLiteStore {
                 useCount: existing.useCount,
                 createdAt: existing.createdAt,
                 updatedAt: item.updatedAt,
-                lastUsedAt: existing.lastUsedAt
+                lastUsedAt: existing.lastUsedAt,
+                ocrText: item.ocrText ?? existing.ocrText,
+                visualTags: item.visualTags ?? existing.visualTags,
+                contentIndexedAt: item.contentIndexedAt ?? existing.contentIndexedAt
             )
             try updateRow(updated)
             return updated
@@ -134,13 +152,13 @@ public final class SQLiteStore {
         let sql: String
         if let limit {
             sql = """
-            SELECT * FROM clipboard_items
+            SELECT \(Self.selectColumns) FROM clipboard_items
             ORDER BY is_pinned DESC, updated_at DESC
             LIMIT \(limit);
             """
         } else {
             sql = """
-            SELECT * FROM clipboard_items
+            SELECT \(Self.selectColumns) FROM clipboard_items
             ORDER BY is_pinned DESC, updated_at DESC;
             """
         }
@@ -158,7 +176,7 @@ public final class SQLiteStore {
     }
 
     public func fetchByID(_ id: UUID) throws -> ClipboardItem? {
-        let stmt = try prepare("SELECT * FROM clipboard_items WHERE id = ? LIMIT 1;")
+        let stmt = try prepare("SELECT \(Self.selectColumns) FROM clipboard_items WHERE id = ? LIMIT 1;")
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, index: 1, value: id.uuidString)
 
@@ -167,12 +185,37 @@ public final class SQLiteStore {
     }
 
     public func fetchByContentHash(_ hash: String) throws -> ClipboardItem? {
-        let stmt = try prepare("SELECT * FROM clipboard_items WHERE content_hash = ? LIMIT 1;")
+        let stmt = try prepare("SELECT \(Self.selectColumns) FROM clipboard_items WHERE content_hash = ? LIMIT 1;")
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, index: 1, value: hash)
 
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
         return decodeItem(from: stmt)
+    }
+
+    /// Persists background-extracted OCR text, visual tags, and indexing timestamp without altering `updated_at`.
+    public func updateContentIndex(
+        id: UUID,
+        ocrText: String?,
+        visualTags: String?,
+        indexedAt: Date = Date()
+    ) throws {
+        let stmt = try prepare("""
+        UPDATE clipboard_items
+        SET ocr_text = ?, visual_tags = ?, content_indexed_at = ?
+        WHERE id = ?;
+        """)
+        defer { sqlite3_finalize(stmt) }
+        bindOptionalText(stmt, index: 1, value: ocrText)
+        bindOptionalText(stmt, index: 2, value: visualTags)
+        sqlite3_bind_double(stmt, 3, indexedAt.timeIntervalSince1970)
+        bindText(stmt, index: 4, value: id.uuidString)
+        try stepDone(stmt)
+    }
+
+    /// Clears all indexed content metadata so a fresh re-index can run cleanly if requested.
+    public func clearAllContentIndexes() throws {
+        try execute("UPDATE clipboard_items SET ocr_text = NULL, visual_tags = NULL, content_indexed_at = NULL;")
     }
 
     public func togglePin(id: UUID) throws -> ClipboardItem? {
@@ -296,6 +339,27 @@ public final class SQLiteStore {
 
     // MARK: - Internal SQL Helpers
 
+    private static let selectColumns = """
+    id, content_hash, kind, plain_text, title,
+    image_blob_key, thumbnail_blob_key, rtf_blob_key, html_blob_key,
+    image_width, image_height, byte_size, file_paths_json,
+    source_app_bundle_id, source_app_name,
+    is_pinned, use_count, created_at, updated_at, last_used_at,
+    ocr_text, visual_tags, content_indexed_at
+    """
+
+    private func existingColumns(in table: String) throws -> Set<String> {
+        let stmt = try prepare("PRAGMA table_info(\(table));")
+        defer { sqlite3_finalize(stmt) }
+        var names = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = columnText(stmt, index: 1) {
+                names.insert(name)
+            }
+        }
+        return names
+    }
+
     private func insertRow(_ item: ClipboardItem) throws {
         try writeRow(item, replace: false)
     }
@@ -312,8 +376,9 @@ public final class SQLiteStore {
             image_blob_key, thumbnail_blob_key, rtf_blob_key, html_blob_key,
             image_width, image_height, byte_size, file_paths_json,
             source_app_bundle_id, source_app_name,
-            is_pinned, use_count, created_at, updated_at, last_used_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            is_pinned, use_count, created_at, updated_at, last_used_at,
+            ocr_text, visual_tags, content_indexed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """)
         defer { sqlite3_finalize(stmt) }
 
@@ -341,6 +406,13 @@ public final class SQLiteStore {
         } else {
             sqlite3_bind_null(stmt, 20)
         }
+        bindOptionalText(stmt, index: 21, value: item.ocrText)
+        bindOptionalText(stmt, index: 22, value: item.visualTags)
+        if let indexedAt = item.contentIndexedAt {
+            sqlite3_bind_double(stmt, 23, indexedAt.timeIntervalSince1970)
+        } else {
+            sqlite3_bind_null(stmt, 23)
+        }
 
         try stepDone(stmt)
     }
@@ -352,7 +424,8 @@ public final class SQLiteStore {
             image_blob_key = ?, thumbnail_blob_key = ?, rtf_blob_key = ?, html_blob_key = ?,
             image_width = ?, image_height = ?, byte_size = ?, file_paths_json = ?,
             source_app_bundle_id = ?, source_app_name = ?,
-            is_pinned = ?, use_count = ?, updated_at = ?, last_used_at = ?
+            is_pinned = ?, use_count = ?, updated_at = ?, last_used_at = ?,
+            ocr_text = ?, visual_tags = ?, content_indexed_at = ?
         WHERE id = ?;
         """)
         defer { sqlite3_finalize(stmt) }
@@ -378,7 +451,14 @@ public final class SQLiteStore {
         } else {
             sqlite3_bind_null(stmt, 17)
         }
-        bindText(stmt, index: 18, value: item.id.uuidString)
+        bindOptionalText(stmt, index: 18, value: item.ocrText)
+        bindOptionalText(stmt, index: 19, value: item.visualTags)
+        if let indexedAt = item.contentIndexedAt {
+            sqlite3_bind_double(stmt, 20, indexedAt.timeIntervalSince1970)
+        } else {
+            sqlite3_bind_null(stmt, 20)
+        }
+        bindText(stmt, index: 21, value: item.id.uuidString)
 
         try stepDone(stmt)
     }
@@ -411,6 +491,11 @@ public final class SQLiteStore {
         let lastUsedAt: Date? = sqlite3_column_type(stmt, 19) == SQLITE_NULL
             ? nil
             : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 19))
+        let ocrText = columnText(stmt, index: 20)
+        let visualTags = columnText(stmt, index: 21)
+        let contentIndexedAt: Date? = sqlite3_column_type(stmt, 22) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 22))
 
         return ClipboardItem(
             id: id,
@@ -432,7 +517,10 @@ public final class SQLiteStore {
             useCount: useCount,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            lastUsedAt: lastUsedAt
+            lastUsedAt: lastUsedAt,
+            ocrText: ocrText,
+            visualTags: visualTags,
+            contentIndexedAt: contentIndexedAt
         )
     }
 

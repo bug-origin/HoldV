@@ -5,6 +5,16 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-04
+
+### Added
+- **Offline Image, Video & Document Content Search (100% Native Apple Vision)**:
+  - **Image OCR, Scene/Object Tags & Barcodes**: Background serial Neural Engine indexing (`VNRecognizeTextRequest` for zh-Hans/zh-Hant/en-US/ja-JP, `VNClassifyImageRequest` mapped via a 220+ bilingual Chinese/English synonym dictionary, and `VNDetectBarcodesRequest` for QR/barcodes).
+  - **Video Keyframe Search**: Samples 3–6 evenly spaced keyframes per copied video (`AVAssetImageGenerator`) to index on-screen subtitles, slides, code, and scene/object labels with automatic deduplication.
+  - **Document Body Search**: Extracts searchable text from PDFs (`PDFKit`), Word/Excel/PowerPoint files (`.docx`/`.xlsx`/`.pptx` via zero-subprocess pure-Swift ZIP + `Compression`), RTF, and UTF-8 source/text files.
+  - **Instant Match Context & One-Click OCR Copy**: Search results highlight matched OCR/subtitle/document snippets or scene tags right in the row subtitle; Quick Peek and row context menus offer 1-click **Copy Recognized Text**.
+  - **Lossless SQLite Migration & Isolated Utility Queue**: Seamless automatic schema upgrade (`ocr_text`, `visual_tags`, `content_indexed_at`), Preferences toggle + live indexing status & manual re-index button, keeping 1,000-item search at ~25ms and scrolling locked at 120Hz.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

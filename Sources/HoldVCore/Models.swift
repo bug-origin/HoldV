@@ -194,6 +194,12 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
     public let createdAt: Date
     public var updatedAt: Date
     public var lastUsedAt: Date?
+    /// Background-extracted OCR text, QR payloads, video keyframe subtitles, or document text.
+    public var ocrText: String?
+    /// Background-extracted bilingual scene & object labels from Apple Vision.
+    public var visualTags: String?
+    /// Timestamp when background content indexing finished (`nil` = pending indexing).
+    public var contentIndexedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -215,7 +221,10 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         useCount: Int = 0,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
-        lastUsedAt: Date? = nil
+        lastUsedAt: Date? = nil,
+        ocrText: String? = nil,
+        visualTags: String? = nil,
+        contentIndexedAt: Date? = nil
     ) {
         self.id = id
         self.contentHash = contentHash
@@ -237,6 +246,9 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.lastUsedAt = lastUsedAt
+        self.ocrText = ocrText
+        self.visualTags = visualTags
+        self.contentIndexedAt = contentIndexedAt
     }
 
     public var colorDescriptor: ColorDescriptor? {
@@ -556,6 +568,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var ignoredApps: [IgnoredApp]
     public var playHapticFeedback: Bool
     public var showMenuBarCapturePulse: Bool
+    public var enableMediaContentIndexing: Bool
 
     public init(
         commandVMode: CommandVMode = .longPress,
@@ -568,7 +581,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         ignoreConcealedPasteboard: Bool = true,
         ignoredApps: [IgnoredApp] = PrivacyPolicy.defaultIgnoredApps,
         playHapticFeedback: Bool = true,
-        showMenuBarCapturePulse: Bool = true
+        showMenuBarCapturePulse: Bool = true,
+        enableMediaContentIndexing: Bool = true
     ) {
         self.commandVMode = commandVMode
         self.commandVLongPressMs = commandVLongPressMs
@@ -581,6 +595,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.ignoredApps = ignoredApps
         self.playHapticFeedback = playHapticFeedback
         self.showMenuBarCapturePulse = showMenuBarCapturePulse
+        self.enableMediaContentIndexing = enableMediaContentIndexing
     }
 
     // Backward-compatible decoding so existing saved preferences smoothly inherit new defaults.
@@ -597,5 +612,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.ignoredApps = try c.decodeIfPresent([IgnoredApp].self, forKey: .ignoredApps) ?? PrivacyPolicy.defaultIgnoredApps
         self.playHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .playHapticFeedback) ?? true
         self.showMenuBarCapturePulse = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCapturePulse) ?? true
+        self.enableMediaContentIndexing = try c.decodeIfPresent(Bool.self, forKey: .enableMediaContentIndexing) ?? true
     }
 }

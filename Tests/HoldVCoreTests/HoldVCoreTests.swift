@@ -525,4 +525,71 @@ struct PreferencesCompatibilityTests {
         #expect(first.item.contentHash == "h986")
         #expect(elapsed < .milliseconds(150))
     }
+
+    @Test("Expands Apple Vision labels to bilingual Chinese/English search tags")
+    func expandsVisionTagsBilingually() {
+        let expansion = VisionTagDictionary.expand(identifiers: ["domestic_cat", "laptop", "bar_chart", "indoor"])
+        #expect(expansion.displayTags.contains("猫"))
+        #expect(expansion.displayTags.contains("笔记本电脑"))
+        #expect(expansion.displayTags.contains("图表"))
+        #expect(expansion.searchableText.contains("猫咪"))
+        #expect(expansion.searchableText.contains("MacBook"))
+        #expect(expansion.searchableText.contains("domestic cat"))
+    }
+
+    @Test("Persists OCR & visual tags in SQLite and matches them with context snippets in search")
+    func persistsAndSearchesVisualContentIndexes() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HoldVVisualTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repo = try ClipboardRepository(baseDirectoryURL: dir)
+        let saved = try #require(
+            try repo.saveCaptured(
+                .files(paths: ["/tmp/demo_clip.mp4"], totalByteSize: 1_200_000),
+                sourceAppBundleID: "com.apple.finder",
+                sourceAppName: "访达",
+                preferences: AppPreferences()
+            )
+        )
+
+        let tags = VisionTagDictionary.expand(identifiers: ["domestic_cat", "sunset", "beach"]).searchableText
+        try repo.updateContentIndex(
+            id: saved.id,
+            ocrText: "HoldV 第三季度营收增长 42%\n订单号 INV-2026-8899",
+            visualTags: tags
+        )
+
+        let reloaded = try repo.fetchAll()
+        #expect(reloaded.count == 1)
+        #expect(reloaded[0].ocrText?.contains("INV-2026-8899") == true)
+        #expect(reloaded[0].visualTags?.contains("猫咪") == true)
+        #expect(reloaded[0].contentIndexedAt != nil)
+
+        // Search by video keyframe OCR text
+        let ocrHits = FuzzySearchEngine.search(items: reloaded, query: "营收增长", category: .all)
+        let firstOCR = try #require(ocrHits.first)
+        if case .ocrText(let snippet) = firstOCR.matchSource {
+            #expect(snippet.contains("营收增长"))
+        } else {
+            Issue.record("Expected .ocrText matchSource")
+        }
+
+        // Search by Chinese visual scene tag
+        let tagHits = FuzzySearchEngine.search(items: reloaded, query: "猫咪", category: .all)
+        let firstTag = try #require(tagHits.first)
+        if case .visualTag(let display) = firstTag.matchSource {
+            #expect(display.contains("猫"))
+        } else {
+            Issue.record("Expected .visualTag matchSource")
+        }
+
+        // Verify Undo restore preserves indexed OCR & visual tags
+        let deleted = try #require(try repo.delete(id: saved.id))
+        try repo.restore(deleted)
+        let afterRestore = try repo.fetchAll()
+        #expect(afterRestore.first?.ocrText == reloaded[0].ocrText)
+        #expect(afterRestore.first?.visualTags == reloaded[0].visualTags)
+    }
 }

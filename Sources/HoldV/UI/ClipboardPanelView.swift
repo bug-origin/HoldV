@@ -65,7 +65,7 @@ struct ClipboardPanelView: View {
 
             PanelSearchTextField(
                 text: $appState.searchQuery,
-                placeholder: "搜索剪贴板…",
+                placeholder: "搜索文字、图片内容、视频或文件…",
                 focusTrigger: appState.searchFocusTrigger
             )
             .frame(height: 20)
@@ -162,6 +162,11 @@ struct ClipboardPanelView: View {
                                 },
                                 onDelete: {
                                     appState.delete(vm.item)
+                                },
+                                onCopyOCRText: vm.item.ocrText.flatMap { text in
+                                    !text.isEmpty && (vm.item.kind == .image || vm.item.kind == .file)
+                                        ? { appState.pasteCustomText(text, label: "识别文字") }
+                                        : nil
                                 }
                             )
                             .equatable()
@@ -273,6 +278,7 @@ private struct MistyClipboardRow: View, Equatable {
     let onCommit: (PasteMode) -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
+    let onCopyOCRText: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -354,6 +360,9 @@ private struct MistyClipboardRow: View, Equatable {
             Button("立即粘贴") { onCommit(.original) }
             Button(item.kind == .file ? "粘贴文件路径" : "纯文本粘贴 (⇧↩)") { onCommit(.plainText) }
             Button("仅复制到剪贴板") { onCommit(.copyOnly) }
+            if let onCopyOCRText {
+                Button("粘贴识别出的文字 (OCR)") { onCopyOCRText() }
+            }
             Divider()
             Button(item.isPinned ? "取消置顶" : "置顶常用") { onTogglePin() }
             Button("删除", role: .destructive) { onDelete() }

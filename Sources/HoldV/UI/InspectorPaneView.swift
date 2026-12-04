@@ -31,6 +31,10 @@ struct QuickPeekView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .animation(.easeOut(duration: 0.13), value: item.id)
 
+            if shouldShowContentInsightStrip {
+                contentInsightStrip
+            }
+
             footerMetadata
         }
         .padding(14)
@@ -225,6 +229,70 @@ struct QuickPeekView: View {
             )
         }
         .buttonStyle(TactileChipButtonStyle())
+    }
+
+    // MARK: - Indexed Visual Tags & One-Click OCR Copy Strip
+
+    private var shouldShowContentInsightStrip: Bool {
+        guard item.kind == .image || item.kind == .file else { return false }
+        let hasOCR = item.ocrText?.isEmpty == false
+        let hasTags = item.visualTags?.isEmpty == false
+        return hasOCR || hasTags
+    }
+
+    private var contentInsightStrip: some View {
+        let tags = VisionTagDictionary.displayTags(fromSearchableText: item.visualTags, limit: 3)
+        let ocrText = item.ocrText
+        let ocrButtonLabel: String = {
+            if item.kind == .image { return "复制图中文字" }
+            if let path = item.filePaths.first {
+                let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+                if ["mp4", "mov", "m4v", "mkv", "avi", "webm"].contains(ext) {
+                    return "复制画面文字"
+                }
+                if ClipboardItem.imageFileExtensions.contains(ext) {
+                    return "复制图中文字"
+                }
+            }
+            return "复制提取文字"
+        }()
+
+        return HStack(spacing: 6) {
+            if !tags.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "eye")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary.opacity(0.75))
+                    Text(tags.joined(separator: " · "))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let ocrText, !ocrText.isEmpty {
+                Button {
+                    appState.pasteCustomText(ocrText, label: "识别文字")
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.viewfinder")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(ocrButtonLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(TactileChipButtonStyle())
+            }
+        }
     }
 
     // MARK: - Footer

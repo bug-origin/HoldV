@@ -28,7 +28,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
   - **Zero extra hotkeys to memorize**: Just Hold `⌘V` (or click the menu bar icon) — nothing else to configure.
 - **Zero-Friction, Borderless Craft**:
   - Softly feathered `NSVisualEffectView` mist with zero hard edges or visual clutter, GPU-composited enter/exit motion, tactile pointer-down feedback, and full Reduce Motion support.
-  - Single-click any item to paste immediately, type directly to fuzzy-search across text/apps/languages/file types, or click the inline pin icon to keep favorites forever.
+  - Single-click any item to paste immediately, type directly to fuzzy-search across text, **image OCR/objects/QR codes**, **video keyframe subtitles/scenes**, **PDF/Word/Excel/PPT contents**, apps, and languages, or click the inline pin icon to keep favorites forever.
 - **Universal Format Capture & Automatic Live Preview**:
   - Every previewable item auto-previews cleanly beside the list — live muted-loop **inline video playback** (`AVPlayerLayer` with play/pause, unmute & scrub), interactive **Word / Excel / PPT / iWork / 3D / Fonts** (`QLPreviewView`), multi-page scrollable **PDF** (`PDFView`), animated **GIFs**, **20+ language syntax highlighting**, **Markdown**, **CSV/TSV tables**, **JWT & Unix timestamps**, and zero-subprocess **ZIP** tree inspection.
 - **120Hz Locked Performance**:
@@ -75,7 +75,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 ## Download & Install
 
 ### Pre-built Release (Recommended)
-Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
+Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.1-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
 
 ### Build from Source
 

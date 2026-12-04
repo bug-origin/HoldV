@@ -53,6 +53,24 @@ struct RowViewModel: Identifiable, Equatable {
         }
 
         let subtitle: String = {
+            switch match.matchSource {
+            case .ocrText(let snippet):
+                if item.kind == .image || fileCat == .image {
+                    return "图中文字：\(snippet)"
+                } else if fileCat == .video {
+                    return "视频画面文字：\(snippet)"
+                } else {
+                    return "文件内容：\(snippet)"
+                }
+            case .visualTag(let tags):
+                if fileCat == .video {
+                    return "视频画面：\(tags) · \(time)"
+                }
+                return "画面：\(tags) · \(time)"
+            case .standard:
+                break
+            }
+
             switch item.kind {
             case .image:
                 let size = ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)

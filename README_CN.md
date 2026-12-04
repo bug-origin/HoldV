@@ -28,7 +28,7 @@
   - **零额外快捷键负担**：只保留 `⌘V` 与点击菜单栏图标，极简零配置。
 - **无边界朦胧毛玻璃与零学习成本**：
   - 高斯羽化边缘毛玻璃，没有生硬边框与多余工具栏；配备 GPU 方向感知浮现/退场动效、按下微缩放物理反馈，并完整适配系统「减弱动态效果」。
-  - 打开后**单击即贴**、**直接打字即搜**（支持按编程语言与文档类型直搜如 `python`、`sql`、`word`、`excel`、`ppt`、`视频`）、**高亮行右侧一键置顶**；辅助功能采用主流**悬浮拖拽授权引导**，把 HoldV 图标直接拖进上方系统设置列表即可秒速激活。
+  - 打开后**单击即贴**、**直接打字即搜**（支持搜文本、**图片 OCR 文字/物体场景/二维码**、**视频关键帧字幕与画面**、**PDF/Word/Excel/PPT 文档正文**，以及 `python`、`sql`、`word`、`excel`、`ppt`、`视频` 等别名）、**高亮行右侧一键置顶**；辅助功能采用主流**悬浮拖拽授权引导**，把 HoldV 图标直接拖进上方系统设置列表即可秒速激活。
 - **全能自动实时预览**：
   - 悬停即自动预览——视频直接内置**静音循环播放**（支持暂停/开声/拖进度条）、**Word / Excel / PPT / Pages / Numbers / Keynote / 3D / 字体**实时多页多表预览（原生 `QLPreviewView`）、PDF 连续翻页、GIF 动图直播、20+ 编程语言语法高亮、Markdown 渲染、CSV/TSV 表格、JWT/时间戳解析与 ZIP 免解压目录透视。
 - **120Hz 极致流畅度**：
@@ -75,7 +75,7 @@
 ## 下载与安装
 
 ### 直接下载安装包（推荐）
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.0-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.1-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。
 
 ### 从源码构建与运行
 

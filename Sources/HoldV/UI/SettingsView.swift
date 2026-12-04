@@ -541,6 +541,52 @@ private struct HistorySettingsPage: View {
                 }
             }
 
+            SettingsCard(title: "离线内容搜索（图片 / 视频 / 文档）") {
+                VStack(alignment: .leading, spacing: 0) {
+                    settingsToggleRow(
+                        title: "自动识别图片文字、物体场景与视频关键帧",
+                        isOn: Binding(
+                            get: { appState.preferences.enableMediaContentIndexing },
+                            set: { val in appState.updatePreferences { $0.enableMediaContentIndexing = val } }
+                        )
+                    )
+                    Text("基于 Apple Vision 原生 Neural Engine 后台离线运行，支持中英文 OCR、二维码、常见物体场景及 Word/Excel/PPT/PDF 正文直搜，绝不联网。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+
+                    cardDivider
+
+                    HStack(spacing: 10) {
+                        if let indexer = appState.contentIndexer, indexer.isIndexing {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("后台静默索引中（剩余 \(indexer.pendingCount + 1) 项）…")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Text("已为 \(appState.indexedMediaCount) 条图片 / 视频 / 文档建立本地内容索引")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button("重新索引") {
+                            appState.reindexAllMediaContent()
+                        }
+                        .controlSize(.small)
+                        .disabled(!appState.preferences.enableMediaContentIndexing)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+            }
+
             SettingsCard(title: "本地数据管理") {
                 HStack(spacing: 10) {
                     Button {
