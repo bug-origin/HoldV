@@ -76,7 +76,15 @@
 
 ## 下载与安装
 
-### 直接下载安装包（推荐）
+### Homebrew 一键安装（推荐）
+```bash
+brew install --cask bug-origin/tap/holdv
+```
+
+> **Homebrew 7+ 提示**：首次安装第三方 Tap 如提示信任，执行一次 `brew trust bug-origin/tap` 即可。
+> 后续可通过 `brew upgrade --cask holdv` 升级，或直接在应用内通过 GitHub Releases 一键更新。
+
+### 直接下载安装包
 前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.2-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。后续版本可直接在应用内通过 GitHub Releases 一键更新。
 
 ### 从源码构建与运行

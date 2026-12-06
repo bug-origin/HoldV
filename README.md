@@ -76,7 +76,15 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 
 ## Download & Install
 
-### Pre-built Release (Recommended)
+### Homebrew (Recommended)
+```bash
+brew install --cask bug-origin/tap/holdv
+```
+
+> **Note for Homebrew 7+**: If prompted to trust third-party taps, run `brew trust bug-origin/tap` first.
+> To upgrade later via Homebrew: `brew upgrade --cask holdv` (HoldV also supports 1-click signed in-app updates via GitHub Releases).
+
+### Direct DMG Download
 Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.2-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**. Future updates can be installed in one click directly inside HoldV via GitHub Releases.
 
 ### Build from Source
