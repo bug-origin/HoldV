@@ -24,18 +24,9 @@ HoldV is a small macOS menu bar app that saves what you copy and lets you paste 
 
 Requires macOS 14.0 (Sonoma) or newer on Apple Silicon.
 
-### Homebrew
-
-```bash
-brew install --cask bug-origin/tap/holdv
-```
-
-> On Homebrew 7+, if prompted to trust the tap, run `brew trust bug-origin/tap` first.
-> To upgrade later: `brew upgrade --cask holdv`.
-
 ### Direct Download
 
-Download the signed and notarized **`HoldV-1.1.2-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) and drag **HoldV** into **Applications**.
+Download the signed and notarized **`HoldV-1.1.2-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
 
 ### First-Time Setup
 

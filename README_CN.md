@@ -24,18 +24,9 @@ HoldV 是一个常驻菜单栏的 macOS 剪贴板历史工具，用来保存你�
 
 需要 macOS 14.0 (Sonoma) 及以上版本（Apple Silicon）。
 
-### Homebrew
-
-```bash
-brew install --cask bug-origin/tap/holdv
-```
-
-> Homebrew 7+ 首次安装第三方 Tap 如提示信任，先执行一次 `brew trust bug-origin/tap`。
-> 后续升级可执行 `brew upgrade --cask holdv`，也可以直接在应用内检查更新。
-
 ### 直接下载安装包
 
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.2-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.2-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。后续版本可直接在应用内通过 GitHub Releases 一键更新。
 
 ### 首次打开设置
 
