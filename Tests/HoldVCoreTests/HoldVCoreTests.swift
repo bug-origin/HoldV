@@ -2,6 +2,7 @@ import CoreGraphics
 import HoldVCore
 import Foundation
 import ImageIO
+import SQLite3
 import Testing
 import UniformTypeIdentifiers
 
@@ -591,5 +592,715 @@ struct PreferencesCompatibilityTests {
         let afterRestore = try repo.fetchAll()
         #expect(afterRestore.first?.ocrText == reloaded[0].ocrText)
         #expect(afterRestore.first?.visualTags == reloaded[0].visualTags)
+    }
+
+    @Test("Masks API keys, tokens, private keys, and labeled OTP codes without false positives")
+    func detectsAndMasksSensitiveCredentials() throws {
+        let openAIKey = try #require(SensitiveContentDetector.detect(in: "sk-proj-1234567890abcdefghijklmnop9a2f"))
+        #expect(openAIKey.label == "API Key")
+        #expect(openAIKey.maskedDisplay == "sk-proj-••••9a2f")
+
+        let ghToken = try #require(SensitiveContentDetector.detect(in: "ghp_1234567890abcdefghijklmnopQRST"))
+        #expect(ghToken.label == "GitHub Token")
+        #expect(ghToken.maskedDisplay.contains("••••"))
+
+        let awsKey = try #require(SensitiveContentDetector.detect(in: "AKIAIOSFODNN7EXAMPLE"))
+        #expect(awsKey.label == "AWS Key")
+
+        let otp = try #require(SensitiveContentDetector.detect(in: "【HoldV】您的登录验证码是 482910，5分钟内有效"))
+        #expect(otp.label == "验证码")
+        #expect(otp.maskedDisplay.contains("••••••"))
+        #expect(!otp.maskedDisplay.contains("482910"))
+
+        // Must NOT false-positive on normal prose or numbers
+        #expect(SensitiveContentDetector.detect(in: "今天下午 3 点开会，房间号 8080") == nil)
+        #expect(SensitiveContentDetector.detect(in: "https://github.com/bug-origin/HoldV") == nil)
+    }
+
+    @Test("Cleans tracking URL parameters and applies smart text transforms accurately")
+    func appliesSmartTransforms() throws {
+        let dirty = try #require(URL(string: "https://www.bilibili.com/video/BV123?p=2&vd_source=abc123&spm_id_from=333.999&utm_source=twitter"))
+        let cleaned = try #require(TextTransformer.cleanTrackingURL(dirty))
+        #expect(cleaned.absoluteString == "https://www.bilibili.com/video/BV123?p=2")
+
+        let alreadyClean = try #require(URL(string: "https://github.com/bug-origin/HoldV?tab=readme"))
+        #expect(TextTransformer.cleanTrackingURL(alreadyClean) == nil)
+
+        #expect(TextTransformer.toCamelCase("hello_world_test") == "helloWorldTest")
+        #expect(TextTransformer.toSnakeCase("helloWorldTest") == "hello_world_test")
+
+        let b64Item = ClipboardItem(
+            contentHash: "b64",
+            kind: .text,
+            plainText: "SGVsbG8gSG9sZFY=",
+            title: "SGVsbG8gSG9sZFY=",
+            byteSize: 16
+        )
+        let actions = TextTransformer.availableActions(for: b64Item)
+        #expect(actions.contains { $0.id == "b64_decode" && $0.result == "Hello HoldV" })
+    }
+
+    @Test("Persists custom aliases and QR payloads in SQLite and prioritizes alias search")
+    func persistsAndPrioritizesCustomAliasesAndQR() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HoldVAliasTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repo = try ClipboardRepository(baseDirectoryURL: dir)
+        let taxItem = try #require(
+            try repo.saveCaptured(
+                .text(plainText: "91110108MA01ABCD9X", rtfData: nil, htmlData: nil),
+                sourceAppBundleID: nil,
+                sourceAppName: "备忘录",
+                preferences: AppPreferences()
+            )
+        )
+        let updated = try #require(try repo.updateAlias(id: taxItem.id, alias: "公司开票税号"))
+        #expect(updated.customAlias == "公司开票税号")
+
+        try repo.updateContentIndex(
+            id: taxItem.id,
+            ocrText: "https://holdv.app",
+            visualTags: nil,
+            qrPayload: "https://holdv.app"
+        )
+
+        let all = try repo.fetchAll()
+        #expect(all.first?.customAlias == "公司开票税号")
+        #expect(all.first?.detectedQRPayload == "https://holdv.app")
+
+        let hits = FuzzySearchEngine.search(items: all, query: "开票", category: .all)
+        #expect(hits.first?.item.id == taxItem.id)
+    }
+}
+
+@Suite("Code Review Regressions (2026-12-06)")
+struct CodeReviewRegressionTests {
+    private func makeTempDir(_ prefix: String = "HoldVRegression") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeDistinctPNG(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> Data {
+        let width = 64
+        let height = 48
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.setFillColor(red: red, green: green, blue: blue, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let cgImage = try #require(context.makeImage())
+        let data = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return data as Data
+    }
+
+    // #01 (P1)
+    @Test("Masks verification code rather than card tail number in both orders and falls back safely when ambiguous")
+    func masksOTPNotCardTailNumber() throws {
+        // Card tail before OTP
+        let tailFirst = try #require(SensitiveContentDetector.detect(in: "尾号1234，您的验证码为 482910"))
+        #expect(tailFirst.label == "验证码")
+        #expect(tailFirst.maskedDisplay == "尾号1234，您的验证码为 ••••••")
+        #expect(!tailFirst.maskedDisplay.contains("482910"))
+        #expect(tailFirst.maskedDisplay.contains("1234"))
+
+        // OTP before card tail
+        let otpFirst = try #require(SensitiveContentDetector.detect(in: "您的验证码为 482910，尾号1234消费"))
+        #expect(otpFirst.maskedDisplay == "您的验证码为 ••••••，尾号1234消费")
+        #expect(!otpFirst.maskedDisplay.contains("482910"))
+        #expect(otpFirst.maskedDisplay.contains("1234"))
+
+        // Digits before marker
+        let digitsBeforeMarker = try #require(SensitiveContentDetector.detect(in: "482910 是您的验证码"))
+        #expect(digitsBeforeMarker.maskedDisplay == "•••••• 是您的验证码")
+
+        // Year prefix near marker must not leak actual OTP later in message
+        let yearPrefix = try #require(SensitiveContentDetector.detect(in: "2026年验证码通知：如非本人操作请忽略，本次确认数字为 482910"))
+        #expect(!yearPrefix.maskedDisplay.contains("482910"))
+        #expect(yearPrefix.maskedDisplay.contains("2026年"))
+
+        // Carrier number + directly adjacent OTP
+        let carrier = try #require(SensitiveContentDetector.detect(in: "10086提醒您：您的验证码为 482910"))
+        #expect(!carrier.maskedDisplay.contains("482910"))
+
+        // Ambiguous multiple candidates: mask ALL candidates so no code leaks
+        let ambiguous = try #require(SensitiveContentDetector.detect(in: "您的验证码已发送：123456 或 654321"))
+        #expect(!ambiguous.maskedDisplay.contains("123456"))
+        #expect(!ambiguous.maskedDisplay.contains("654321"))
+    }
+
+    // #02 (P1)
+    @Test("Undo banner description never exposes masked OTP codes or API keys")
+    func undoDescriptionNeverLeaksSensitiveContent() {
+        let otpItem = ClipboardItem(
+            contentHash: "otp-undo",
+            kind: .text,
+            plainText: "【HoldV】您的验证码为 482910，5分钟内有效",
+            title: "【HoldV】您的验证码为 482910，5分钟内有效",
+            byteSize: 48
+        )
+        let maskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: true)
+        #expect(maskedUndo == "已删除验证码")
+        #expect(!maskedUndo.contains("482910"))
+
+        let unmaskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: false)
+        #expect(unmaskedUndo.contains("482910"))
+
+        let keyItem = ClipboardItem(
+            contentHash: "key-undo",
+            kind: .text,
+            plainText: "sk-proj-1234567890abcdefghijklmnop9a2f",
+            title: "sk-proj-1234567890abcdefghijklmnop9a2f",
+            byteSize: 38
+        )
+        let maskedKeyUndo = SensitiveContentDetector.safeUndoDescription(for: keyItem, maskSensitive: true)
+        #expect(maskedKeyUndo == "已删除API Key")
+        #expect(!maskedKeyUndo.contains("sk-proj"))
+        #expect(!maskedKeyUndo.contains("9a2f"))
+
+        let normalItem = ClipboardItem(
+            contentHash: "normal-undo",
+            kind: .text,
+            plainText: "普通备忘内容",
+            title: "普通备忘内容",
+            byteSize: 18
+        )
+        #expect(SensitiveContentDetector.safeUndoDescription(for: normalItem, maskSensitive: true) == "已删除「普通备忘内容」")
+    }
+
+    // #03 (P1)
+    @Test("Protects deleted image blobs from GC when new items are copied before Undo")
+    func protectsDeletedImageBlobsAcrossIntermediateCopyAndGC() throws {
+        let dir = try makeTempDir("HoldVUndoBlob")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repo = try ClipboardRepository(baseDirectoryURL: dir)
+        let prefs = AppPreferences()
+        let png = try makeDistinctPNG(red: 0.2, green: 0.7, blue: 0.4)
+
+        let savedImage = try #require(
+            try repo.saveCaptured(
+                .image(pngData: png, width: 64, height: 48),
+                sourceAppBundleID: "com.apple.Preview",
+                sourceAppName: "预览",
+                preferences: prefs
+            )
+        )
+        let imageKey = try #require(savedImage.imageBlobKey)
+        let thumbKey = try #require(savedImage.thumbnailBlobKey)
+
+        // Delete the image, then copy new text (which triggers applyRetention -> collectGarbage!)
+        let deleted = try #require(try repo.delete(id: savedImage.id))
+        _ = try repo.saveCaptured(
+            .text(plainText: "New copy during undo window", rtfData: nil, htmlData: nil),
+            sourceAppBundleID: "com.apple.Notes",
+            sourceAppName: "备忘录",
+            preferences: prefs
+        )
+
+        // Restore the deleted image and verify both full PNG and thumbnail survived GC intact
+        try repo.restore(deleted)
+        let restored = try #require(try repo.store.fetchByID(savedImage.id))
+        #expect(restored.imageBlobKey == imageKey)
+        #expect(repo.blobs.loadData(forKey: imageKey) == png)
+        #expect(repo.blobs.loadData(forKey: thumbKey) != nil)
+
+        // Once Undo expires and protection is released, GC reclaims unreferenced blobs cleanly
+        let deletedAgain = try #require(try repo.delete(id: savedImage.id))
+        repo.releaseProtectedUndoBlobs(for: deletedAgain.id)
+        try repo.collectGarbage()
+        #expect(repo.blobs.loadData(forKey: imageKey) == nil)
+        #expect(repo.blobs.loadData(forKey: thumbKey) == nil)
+    }
+
+    // #04 (P1)
+    @Test("Repeat paste guard stops immediately when foreground app or pasteboard changes")
+    func repeatPasteGuardHaltsOnAppOrPasteboardChange() {
+        let guardSnapshot = RepeatPasteGuard(expectedAppPID: 4242, expectedChangeCount: 17)
+        #expect(guardSnapshot.shouldContinue(currentAppPID: 4242, currentChangeCount: 17) == true)
+        #expect(guardSnapshot.shouldContinue(currentAppPID: 9999, currentChangeCount: 17) == false)
+        #expect(guardSnapshot.shouldContinue(currentAppPID: 4242, currentChangeCount: 18) == false)
+        #expect(guardSnapshot.shouldContinue(currentAppPID: nil, currentChangeCount: 17) == false)
+
+        let missingTarget = RepeatPasteGuard(expectedAppPID: nil, expectedChangeCount: 17)
+        #expect(missingTarget.shouldContinue(currentAppPID: 4242, currentChangeCount: 17) == false)
+    }
+
+    // #05 (P2)
+    @Test("Repeat paste plan restricts non-text formats when auto-paste or Accessibility is unavailable")
+    func repeatPastePlanReflectsActualDeliveredCopies() {
+        // Auto-paste ON + Accessibility trusted -> any kind can synthesize 3x Cmd+V
+        let imageAutoPaste = RepeatPastePlan.resolve(
+            requestedCount: 3,
+            kind: .image,
+            copyOnly: false,
+            asPlainText: false,
+            autoPasteEnabled: true,
+            accessibilityTrusted: true
+        )
+        #expect(imageAutoPaste.syntheticPasteCount == 3)
+        #expect(imageAutoPaste.deliveredCopies == 3)
+        #expect(imageAutoPaste.downgradedFromRepeat == false)
+
+        // Auto-paste OFF on image / file / richText -> only 1 copy written, downgradedFromRepeat == true
+        for kind in [ContentKind.image, .file, .richText] {
+            let offPlan = RepeatPastePlan.resolve(
+                requestedCount: 3,
+                kind: kind,
+                copyOnly: false,
+                asPlainText: false,
+                autoPasteEnabled: false,
+                accessibilityTrusted: true
+            )
+            #expect(offPlan.syntheticPasteCount == 0)
+            #expect(offPlan.pasteboardTextCopies == 1)
+            #expect(offPlan.deliveredCopies == 1)
+            #expect(offPlan.downgradedFromRepeat == true)
+            #expect(RepeatPastePlan.supportsRepeat(kind: kind, autoPasteEnabled: false, accessibilityTrusted: true) == false)
+
+            // Untrusted Accessibility also cannot repeat non-text formats
+            let untrustedPlan = RepeatPastePlan.resolve(
+                requestedCount: 3,
+                kind: kind,
+                copyOnly: false,
+                asPlainText: false,
+                autoPasteEnabled: true,
+                accessibilityTrusted: false
+            )
+            #expect(untrustedPlan.deliveredCopies == 1)
+            #expect(untrustedPlan.downgradedFromRepeat == true)
+            #expect(RepeatPastePlan.supportsRepeat(kind: kind, autoPasteEnabled: true, accessibilityTrusted: false) == false)
+        }
+
+        // Plain text (or richText as plain text) CAN concatenate 3 copies onto the pasteboard when copy-only
+        let textOffPlan = RepeatPastePlan.resolve(
+            requestedCount: 3,
+            kind: .text,
+            copyOnly: false,
+            asPlainText: false,
+            autoPasteEnabled: false,
+            accessibilityTrusted: false
+        )
+        #expect(textOffPlan.pasteboardTextCopies == 3)
+        #expect(textOffPlan.deliveredCopies == 3)
+        #expect(textOffPlan.downgradedFromRepeat == false)
+
+        let richAsPlain = RepeatPastePlan.resolve(
+            requestedCount: 3,
+            kind: .richText,
+            copyOnly: true,
+            asPlainText: true,
+            autoPasteEnabled: false,
+            accessibilityTrusted: false
+        )
+        #expect(richAsPlain.pasteboardTextCopies == 3)
+        #expect(richAsPlain.deliveredCopies == 3)
+        #expect(richAsPlain.downgradedFromRepeat == false)
+    }
+
+    // #06 (P2)
+    @Test("Removing blank lines preserves exact leading spaces and tab indentation")
+    func removeBlankLinesPreservesIndentation() throws {
+        let pythonCode = "if ready:\n\n    run()\n   \n\tfinish()\n\n    # done"
+        let item = ClipboardItem(
+            contentHash: "py-indent",
+            kind: .code,
+            plainText: pythonCode,
+            title: "if ready:",
+            byteSize: Int64(pythonCode.utf8.count)
+        )
+        let actions = TextTransformer.availableActions(for: item)
+        let action = try #require(actions.first { $0.id == "trim_blanks" })
+        #expect(action.title == "去除多余空行")
+        #expect(action.result == "if ready:\n    run()\n\tfinish()\n    # done")
+    }
+
+    // #07 (P2)
+    @Test("Domain-scoped URL tracking cleanup preserves route params like from=Tokyo")
+    func preservesSemanticRouteParamsWhileCleaningTrackers() throws {
+        let routeURL = try #require(URL(string: "https://maps.example.com/route?from=Tokyo&to=Osaka&utm_source=mail"))
+        let cleanedRoute = try #require(TextTransformer.cleanTrackingURL(routeURL))
+        let routeItems = URLComponents(url: cleanedRoute, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(routeItems.contains(URLQueryItem(name: "from", value: "Tokyo")))
+        #expect(routeItems.contains(URLQueryItem(name: "to", value: "Osaka")))
+        #expect(!routeItems.contains { $0.name == "utm_source" })
+
+        // Generic params like from/ref/ts on non-tracker domains must NOT be stripped
+        let genericClean = try #require(URL(string: "https://maps.example.com/route?from=Tokyo&to=Osaka&ref=home&ts=1700000"))
+        #expect(TextTransformer.cleanTrackingURL(genericClean) == nil)
+
+        // Known tracker hosts STILL strip their host-specific tracking parameters
+        let biliURL = try #require(URL(string: "https://www.bilibili.com/video/BV123?p=2&from=search&vd_source=abc"))
+        let cleanedBili = try #require(TextTransformer.cleanTrackingURL(biliURL))
+        #expect(cleanedBili.absoluteString == "https://www.bilibili.com/video/BV123?p=2")
+
+        let ytURL = try #require(URL(string: "https://youtu.be/dQw4w9WgXcQ?si=shareToken123&t=42"))
+        let cleanedYT = try #require(TextTransformer.cleanTrackingURL(ytURL))
+        #expect(cleanedYT.absoluteString == "https://youtu.be/dQw4w9WgXcQ?t=42")
+    }
+
+    // #08 (P2)
+    @Test("Legacy v1.1.1 database migration schedules one-time QR backfill for images/videos and stops after v2")
+    func migratesLegacyDatabaseAndBackfillsVisualMediaOnce() throws {
+        let dir = try makeTempDir("HoldVLegacyMigration")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("history.sqlite")
+        let imgID = UUID()
+        let videoID = UUID()
+        let pdfID = UUID()
+
+        // Create a genuine v1.1.1 SQLite table (NO content_index_version, NO detected_qr_payload, NO custom_alias)
+        var rawDB: OpaquePointer?
+        #expect(sqlite3_open_v2(dbURL.path, &rawDB, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        let createSQL = """
+        CREATE TABLE clipboard_items (
+            id TEXT PRIMARY KEY NOT NULL,
+            content_hash TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL,
+            plain_text TEXT NOT NULL,
+            title TEXT NOT NULL,
+            image_blob_key TEXT,
+            thumbnail_blob_key TEXT,
+            rtf_blob_key TEXT,
+            html_blob_key TEXT,
+            image_width INTEGER,
+            image_height INTEGER,
+            byte_size INTEGER NOT NULL DEFAULT 0,
+            file_paths_json TEXT NOT NULL DEFAULT '[]',
+            source_app_bundle_id TEXT,
+            source_app_name TEXT,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            last_used_at REAL,
+            ocr_text TEXT,
+            visual_tags TEXT,
+            content_indexed_at REAL
+        );
+        INSERT INTO clipboard_items (id, content_hash, kind, plain_text, title, image_blob_key, byte_size, created_at, updated_at, ocr_text, visual_tags, content_indexed_at)
+        VALUES ('\(imgID.uuidString)', 'legacy-img', 'image', '图片', '图片', 'abc.png', 100, 1700000000, 1700000000, '旧OCR文字', '二维码', 1700000010);
+        INSERT INTO clipboard_items (id, content_hash, kind, plain_text, title, byte_size, file_paths_json, created_at, updated_at, ocr_text, content_indexed_at)
+        VALUES ('\(videoID.uuidString)', 'legacy-vid', 'file', '/tmp/demo.mp4', 'demo.mp4', 200, '["/tmp/demo.mp4"]', 1700000001, 1700000001, '视频字幕', 1700000011);
+        INSERT INTO clipboard_items (id, content_hash, kind, plain_text, title, byte_size, file_paths_json, created_at, updated_at, ocr_text, content_indexed_at)
+        VALUES ('\(pdfID.uuidString)', 'legacy-pdf', 'file', '/tmp/spec.pdf', 'spec.pdf', 300, '["/tmp/spec.pdf"]', 1700000002, 1700000002, 'PDF文本', 1700000012);
+        """
+        #expect(sqlite3_exec(rawDB, createSQL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(rawDB)
+
+        // Open with current ClipboardRepository (runs lossless migration)
+        let repo = try ClipboardRepository(baseDirectoryURL: dir)
+        let migratedImage = try #require(try repo.store.fetchByID(imgID))
+        let migratedVideo = try #require(try repo.store.fetchByID(videoID))
+        let migratedPDF = try #require(try repo.store.fetchByID(pdfID))
+
+        #expect(migratedImage.contentIndexVersion == 1)
+        #expect(migratedImage.ocrText == "旧OCR文字")
+        #expect(migratedImage.needsContentIndexing == true)
+        #expect(migratedVideo.needsContentIndexing == true)
+        #expect(migratedPDF.needsContentIndexing == false)
+
+        // Simulate v2 QR backfill completing for the migrated image
+        try repo.updateContentIndex(
+            id: imgID,
+            ocrText: "旧OCR文字\nhttps://holdv.app",
+            visualTags: "二维码",
+            qrPayload: "https://holdv.app"
+        )
+
+        // Re-open database (simulating app restart): QR persists and item will NOT be re-scanned
+        let reopened = try ClipboardRepository(baseDirectoryURL: dir)
+        let afterRestart = try #require(try reopened.store.fetchByID(imgID))
+        #expect(afterRestart.detectedQRPayload == "https://holdv.app")
+        #expect(afterRestart.contentIndexVersion == ClipboardItem.currentContentIndexVersion)
+        #expect(afterRestart.needsContentIndexing == false)
+    }
+
+    // #09 (P2)
+    @Test("Saving two images within the exact same second writes two distinct non-overwritten files")
+    func savesDistinctFilesOnSameSecondExport() throws {
+        let dir = try makeTempDir("HoldVUniqueExport")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fixedTime = Date(timeIntervalSince1970: 1_765_000_000)
+        let pngA = try makeDistinctPNG(red: 0.9, green: 0.1, blue: 0.1)
+        let pngB = try makeDistinctPNG(red: 0.1, green: 0.2, blue: 0.9)
+        #expect(pngA != pngB)
+
+        let url1 = try UniqueFileSaver.saveData(pngA, toDirectory: dir, now: fixedTime)
+        let url2 = try UniqueFileSaver.saveData(pngB, toDirectory: dir, now: fixedTime)
+
+        #expect(url1 != url2)
+        #expect(try Data(contentsOf: url1) == pngA)
+        #expect(try Data(contentsOf: url2) == pngB)
+
+        // Also verify copyFile collision safety for single image file items
+        let copyDir = try makeTempDir("HoldVUniqueCopy")
+        defer { try? FileManager.default.removeItem(at: copyDir) }
+        let copied1 = try UniqueFileSaver.copyFile(at: url1, toDirectory: copyDir, now: fixedTime)
+        let copied2 = try UniqueFileSaver.copyFile(at: url2, toDirectory: copyDir, now: fixedTime)
+        #expect(copied1 != copied2)
+        #expect(try Data(contentsOf: copied1) == pngA)
+        #expect(try Data(contentsOf: copied2) == pngB)
+    }
+
+    // Round-2 #1 (P1)
+    @Test("Masks carrier-prefixed OTP and dual-OTP messages without ever leaking real codes")
+    func masksCarrierPrefixedAndDualOTPMessages() throws {
+        let carrierSMS = try #require(
+            SensitiveContentDetector.detect(in: "【10086】验证码通知：本次登录口令为 482910，请勿转发。")
+        )
+        #expect(carrierSMS.label == "验证码")
+        #expect(!carrierSMS.maskedDisplay.contains("482910"))
+
+        let dualSMS = try #require(
+            SensitiveContentDetector.detect(in: "您的手机验证码为 123456，邮箱确认码 654321，5分钟内有效")
+        )
+        #expect(!dualSMS.maskedDisplay.contains("123456"))
+        #expect(!dualSMS.maskedDisplay.contains("654321"))
+
+        let dualSingleMarker = try #require(
+            SensitiveContentDetector.detect(in: "您的验证码已发送：手机 112233，邮箱 445566")
+        )
+        #expect(!dualSingleMarker.maskedDisplay.contains("112233"))
+        #expect(!dualSingleMarker.maskedDisplay.contains("445566"))
+    }
+
+    // Round-2 #2 (P2)
+    @Test("Preserves exact percent-encoding of retained query parameters when cleaning tracking URLs")
+    func preservesOriginalPercentEncodingOnCleanTrackingURL() throws {
+        let cppSearch = try #require(URL(string: "https://search.example.com/find?q=C%2B%2B&utm_source=mail"))
+        let cleanedCpp = try #require(TextTransformer.cleanTrackingURL(cppSearch))
+        #expect(cleanedCpp.absoluteString == "https://search.example.com/find?q=C%2B%2B")
+
+        let mixedForm = try #require(URL(string: "https://search.example.com/find?q=a+b&tag=x%20y&fbclid=abc#top"))
+        let cleanedMixed = try #require(TextTransformer.cleanTrackingURL(mixedForm))
+        #expect(cleanedMixed.absoluteString == "https://search.example.com/find?q=a+b&tag=x%20y#top")
+
+        let encodedTracker = try #require(URL(string: "https://example.com/p?utm%5Fsource=mail&id=42"))
+        let cleanedEncoded = try #require(TextTransformer.cleanTrackingURL(encodedTracker))
+        #expect(cleanedEncoded.absoluteString == "https://example.com/p?id=42")
+    }
+
+    // Round-2 #3 & #4 (P2)
+    @Test("Content index retry cooldown throttles failures without stalling future recovery")
+    func retryTrackerThrottlesTransientFailuresAndRecovers() {
+        var tracker = ContentIndexRetryTracker(cooldownInterval: 600)
+        let id = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_765_000_000)
+
+        #expect(tracker.canAttempt(id, now: t0) == true)
+
+        tracker.recordFailure(for: id, now: t0)
+        #expect(tracker.canAttempt(id, now: t0.addingTimeInterval(30)) == false)
+        #expect(tracker.canAttempt(id, now: t0.addingTimeInterval(599)) == false)
+        #expect(tracker.canAttempt(id, now: t0.addingTimeInterval(600)) == true)
+
+        tracker.recordSuccess(for: id)
+        #expect(tracker.canAttempt(id, now: t0) == true)
+
+        tracker.recordFailure(for: id, now: t0)
+        #expect(tracker.canAttempt(id, now: t0.addingTimeInterval(10)) == false)
+        tracker.resetAll()
+        #expect(tracker.canAttempt(id, now: t0.addingTimeInterval(10)) == true)
+    }
+
+    // Round-2 #5 (P2)
+    @Test("Replacing a repeat-paste task does not let old task cleanup clear the new task before cancel")
+    @MainActor
+    func repeatPasteSchedulerReplacementPreservesNewTaskCancellation() async throws {
+        let scheduler = RepeatPasteScheduler()
+        var firedCount = 0
+        let guardSnapshot = RepeatPasteGuard(expectedAppPID: 4242, expectedChangeCount: 10)
+
+        // Schedule Task 1
+        scheduler.schedule(
+            delayNanoseconds: 70_000_000,
+            intervalNanoseconds: 25_000_000,
+            repeatCount: 3,
+            guardSnapshot: guardSnapshot,
+            currentState: { (pid: 4242, changeCount: 10) },
+            onStep: { firedCount += 1 }
+        )
+
+        // Immediately replace with Task 2
+        scheduler.schedule(
+            delayNanoseconds: 70_000_000,
+            intervalNanoseconds: 25_000_000,
+            repeatCount: 3,
+            guardSnapshot: guardSnapshot,
+            currentState: { (pid: 4242, changeCount: 10) },
+            onStep: { firedCount += 1 }
+        )
+
+        // Give cancelled Task 1 time to wake and run its defer block
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(scheduler.hasActiveTask == true)
+
+        // Cancel Task 2 (simulating panel reopen) and verify zero strokes ever fire
+        scheduler.cancel()
+        #expect(scheduler.hasActiveTask == false)
+
+        try await Task.sleep(nanoseconds: 110_000_000)
+        #expect(firedCount == 0)
+
+        // Also verify mid-sequence abort stops cleanly if foreground app changes after first step
+        var livePID: pid_t = 4242
+        var midAbortFired = 0
+        var abortedAtStep: Int?
+        scheduler.schedule(
+            delayNanoseconds: 10_000_000,
+            intervalNanoseconds: 25_000_000,
+            repeatCount: 4,
+            guardSnapshot: guardSnapshot,
+            currentState: { (pid: livePID, changeCount: 10) },
+            onStep: {
+                midAbortFired += 1
+                livePID = 9999 // user switched apps right after paste #1
+            },
+            onAborted: { step, _ in
+                abortedAtStep = step
+            }
+        )
+
+        try await Task.sleep(nanoseconds: 90_000_000)
+        #expect(midAbortFired == 1)
+        #expect(abortedAtStep == 1)
+        #expect(scheduler.hasActiveTask == false)
+    }
+}
+
+@Suite("GitHub Releases Updater")
+struct GitHubUpdateEngineTests {
+    @Test("Parses and compares semantic versions accurately")
+    func parsesAndComparesSemanticVersions() throws {
+        let v111 = try #require(SemanticVersion(parsing: "v1.1.1"))
+        let v112 = try #require(SemanticVersion(parsing: "1.1.2"))
+        let v1110 = try #require(SemanticVersion(parsing: "v1.1.10"))
+        let v12 = try #require(SemanticVersion(parsing: "1.2"))
+        let v112Beta = try #require(SemanticVersion(parsing: "v1.1.2-beta.1+build42"))
+
+        #expect(v111 < v112)
+        #expect(v112 < v1110)
+        #expect(v1110 < v12)
+        #expect(v112Beta < v112)
+        #expect(v111 < v112Beta)
+        #expect(v12.normalizedString == "1.2.0")
+        #expect(SemanticVersion(parsing: "not-a-version") == nil)
+        #expect(SemanticVersion(parsing: "1.2.3.4") == nil)
+    }
+
+    @Test("Enforces strict HTTPS GitHub host allowlist and blocks lookalike domains")
+    func enforcesGitHubHTTPSAllowlist() {
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://api.github.com/repos/bug-origin/HoldV/releases/latest")) == true)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://github.com/bug-origin/HoldV/releases/download/v1.1.2/HoldV-1.1.2-arm64.zip")) == true)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")) == true)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://release-assets.githubusercontent.com/foo/bar.zip")) == true)
+
+        // Must reject insecure schemes and spoofed/untrusted hosts
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "http://github.com/bug-origin/HoldV")) == false)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://notgithub.com/HoldV.zip")) == false)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "https://github.com.evil.example/HoldV.zip")) == false)
+        #expect(GitHubUpdateParser.isAllowedDownloadURL(URL(string: "file:///tmp/HoldV.zip")) == false)
+    }
+
+    @Test("Parses GitHub latest release JSON, selects arm64 ZIP and SHA256SUMS, and rejects drafts/untrusted links")
+    func parsesGitHubReleasePayload() throws {
+        let validJSON = """
+        {
+          "tag_name": "v1.1.2",
+          "name": "HoldV v1.1.2",
+          "body": "- 修复验证码脱敏边界\\n- 新增 GitHub 一键更新",
+          "draft": false,
+          "prerelease": false,
+          "html_url": "https://github.com/bug-origin/HoldV/releases/tag/v1.1.2",
+          "published_at": "2026-12-06T04:00:00Z",
+          "assets": [
+            {
+              "name": "HoldV-1.1.2-arm64.dmg",
+              "size": 8100000,
+              "browser_download_url": "https://github.com/bug-origin/HoldV/releases/download/v1.1.2/HoldV-1.1.2-arm64.dmg"
+            },
+            {
+              "name": "HoldV-1.1.2-arm64.zip",
+              "size": 7654321,
+              "browser_download_url": "https://github.com/bug-origin/HoldV/releases/download/v1.1.2/HoldV-1.1.2-arm64.zip"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "size": 192,
+              "browser_download_url": "https://github.com/bug-origin/HoldV/releases/download/v1.1.2/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """
+
+        let info = try GitHubUpdateParser.parseLatestRelease(from: Data(validJSON.utf8))
+        #expect(info.version == SemanticVersion(major: 1, minor: 1, patch: 2))
+        #expect(info.zipAssetName == "HoldV-1.1.2-arm64.zip")
+        #expect(info.zipAssetSize == 7_654_321)
+        #expect(info.checksumAssetURL?.lastPathComponent == "SHA256SUMS.txt")
+        #expect(info.releaseNotes.contains("修复验证码脱敏边界"))
+
+        let untrustedJSON = validJSON.replacingOccurrences(
+            of: "https://github.com/bug-origin/HoldV/releases/download/v1.1.2/HoldV-1.1.2-arm64.zip",
+            with: "https://mirror.evil.example/HoldV-1.1.2-arm64.zip"
+        )
+        #expect(throws: GitHubUpdateParserError.self) {
+            _ = try GitHubUpdateParser.parseLatestRelease(from: Data(untrustedJSON.utf8))
+        }
+
+        let prereleaseJSON = validJSON.replacingOccurrences(of: "\"prerelease\": false", with: "\"prerelease\": true")
+        #expect(throws: GitHubUpdateParserError.draftOrPrereleaseSkipped) {
+            _ = try GitHubUpdateParser.parseLatestRelease(from: Data(prereleaseJSON.utf8))
+        }
+    }
+
+    @Test("Parses SHA256SUMS manifests accurately across standard shasum formats")
+    func parsesSHA256Manifest() {
+        let digestZip = "a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcdef"
+        let digestDMG = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        let manifest = """
+        \(digestDMG)  HoldV-1.1.2-arm64.dmg
+        \(digestZip.uppercased()) *./HoldV-1.1.2-arm64.zip
+        not-a-valid-hash  HoldV-broken.zip
+        """
+
+        #expect(GitHubUpdateParser.parseExpectedSHA256(from: manifest, forFilename: "HoldV-1.1.2-arm64.zip") == digestZip)
+        #expect(GitHubUpdateParser.parseExpectedSHA256(from: manifest, forFilename: "HoldV-1.1.2-arm64.dmg") == digestDMG)
+        #expect(GitHubUpdateParser.parseExpectedSHA256(from: manifest, forFilename: "HoldV-broken.zip") == nil)
+        #expect(GitHubUpdateParser.parseExpectedSHA256(from: manifest, forFilename: "missing.zip") == nil)
+    }
+
+    @Test("Enforces 24h auto-check cadence and skipped-version behavior")
+    func evaluatesUpdateCheckPolicy() {
+        let t0 = Date(timeIntervalSince1970: 1_765_000_000)
+        #expect(UpdateCheckPolicy.shouldAutoCheck(enabled: false, lastCheckAt: nil, now: t0) == false)
+        #expect(UpdateCheckPolicy.shouldAutoCheck(enabled: true, lastCheckAt: nil, now: t0) == true)
+        #expect(UpdateCheckPolicy.shouldAutoCheck(enabled: true, lastCheckAt: t0.addingTimeInterval(-3600), now: t0) == false)
+        #expect(UpdateCheckPolicy.shouldAutoCheck(enabled: true, lastCheckAt: t0.addingTimeInterval(-86_400), now: t0) == true)
+
+        let current = SemanticVersion(major: 1, minor: 1, patch: 1)
+        let newer = SemanticVersion(major: 1, minor: 1, patch: 2)
+        #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: current, currentVersion: current, skippedVersion: nil, ignoreSkipped: true) == false)
+        #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.2", ignoreSkipped: false) == false)
+        #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.2", ignoreSkipped: true) == true)
+        #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.1", ignoreSkipped: false) == true)
     }
 }

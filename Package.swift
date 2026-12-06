@@ -38,7 +38,9 @@ let package = Package(
                 .linkedFramework("Quartz"),
                 .linkedFramework("PDFKit"),
                 .linkedFramework("AVFoundation"),
-                .linkedFramework("Vision")
+                .linkedFramework("Vision"),
+                .linkedFramework("VisionKit"),
+                .linkedFramework("CoreImage")
             ]
         ),
         .testTarget(

@@ -4,6 +4,7 @@ import HoldVCore
 import PDFKit
 import Quartz
 import SwiftUI
+import VisionKit
 
 /// Borderless, misty frosted-glass universal Quick Peek card supporting:
 /// - Live muted-loop inline video playback (AVPlayerLayer + play/pause/mute/scrub)
@@ -20,18 +21,33 @@ struct QuickPeekView: View {
     let appState: AppState
     let item: ClipboardItem
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingQRCode = false
+    @State private var liveTextSelection = LiveTextSelectionBridge.shared
+
+    private var canGenerateQRCode: Bool {
+        (item.kind == .link || item.kind == .text || item.kind == .code || item.kind == .color)
+            && !item.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && item.plainText.utf8.count <= 1200
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topLeading) {
-                previewContent
-                    .id(item.id)
-                    .transition(.opacity)
+                if showingQRCode && canGenerateQRCode {
+                    qrCodePreviewStage
+                        .id("qr-\(item.id.uuidString)")
+                        .transition(.opacity)
+                } else {
+                    previewContent
+                        .id(item.id)
+                        .transition(.opacity)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .animation(.easeOut(duration: 0.13), value: item.id)
+            .animation(.easeOut(duration: 0.14), value: showingQRCode)
 
-            if shouldShowContentInsightStrip {
+            if !showingQRCode && shouldShowContentInsightStrip {
                 contentInsightStrip
             }
 
@@ -51,6 +67,30 @@ struct QuickPeekView: View {
             .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onChange(of: item.id) { _, _ in
+            showingQRCode = false
+        }
+    }
+
+    private var qrCodePreviewStage: some View {
+        let payload = item.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(spacing: 10) {
+            Spacer(minLength: 0)
+            if let qrImg = QRCodeGenerator.shared.qrImage(for: payload, dimension: 176) {
+                Image(nsImage: qrImg)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 176, height: 176)
+                    .padding(10)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
+            }
+            Text("手机扫码直接获取")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Content Switch
@@ -63,6 +103,7 @@ struct QuickPeekView: View {
 
         case .image:
             AsyncBlobPreviewStage(
+                itemID: item.id,
                 fullKey: item.imageBlobKey,
                 thumbKey: item.thumbnailBlobKey,
                 blobs: appState.repository.blobs
@@ -88,7 +129,7 @@ struct QuickPeekView: View {
     @ViewBuilder
     private var filePreview: some View {
         if item.filePaths.count == 1, let path = item.filePaths.first {
-            SingleFileRichPeekView(path: path, isDark: colorScheme == .dark)
+            SingleFileRichPeekView(itemID: item.id, path: path, isDark: colorScheme == .dark)
         } else {
             MultiFilePeekView(paths: item.filePaths)
         }
@@ -149,7 +190,22 @@ struct QuickPeekView: View {
                             .truncationMode(.middle)
                     }
                     Spacer()
-                    semanticPill(url.scheme?.uppercased() ?? "URL", tint: .accentColor)
+                    if let cleaned = TextTransformer.cleanTrackingURL(url) {
+                        Button {
+                            appState.pasteCustomText(cleaned.absoluteString, label: "净化链接")
+                        } label: {
+                            Text("去追踪参数")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(TactileChipButtonStyle())
+                        .help("移除 utm/spm 等追踪参数并粘贴")
+                    } else {
+                        semanticPill(url.scheme?.uppercased() ?? "URL", tint: .accentColor)
+                    }
                 }
 
                 ScrollView {
@@ -231,17 +287,29 @@ struct QuickPeekView: View {
         .buttonStyle(TactileChipButtonStyle())
     }
 
-    // MARK: - Indexed Visual Tags & One-Click OCR Copy Strip
+    // MARK: - Indexed Visual Tags, QR Code & Live Text / OCR Copy Strip
+
+    private var activeLiveSelectedText: String? {
+        guard liveTextSelection.activeItemID == item.id,
+              !liveTextSelection.selectedText.isEmpty else {
+            return nil
+        }
+        return liveTextSelection.selectedText
+    }
 
     private var shouldShowContentInsightStrip: Bool {
         guard item.kind == .image || item.kind == .file else { return false }
         let hasOCR = item.ocrText?.isEmpty == false
         let hasTags = item.visualTags?.isEmpty == false
-        return hasOCR || hasTags
+        let hasQR = item.detectedQRPayload?.isEmpty == false
+        return hasOCR || hasTags || hasQR || activeLiveSelectedText != nil
     }
 
     private var contentInsightStrip: some View {
-        let tags = VisionTagDictionary.displayTags(fromSearchableText: item.visualTags, limit: 3)
+        let tags = VisionTagDictionary.displayTags(fromSearchableText: item.visualTags, limit: 2)
+        let qrPayload = item.detectedQRPayload
+        let qrURL = qrPayload.flatMap { ContentClassifier.parseURL($0) }
+        let liveSelected = activeLiveSelectedText
         let ocrText = item.ocrText
         let ocrButtonLabel: String = {
             if item.kind == .image { return "复制图中文字" }
@@ -272,7 +340,45 @@ struct QuickPeekView: View {
 
             Spacer(minLength: 4)
 
-            if let ocrText, !ocrText.isEmpty {
+            if let qrPayload, !qrPayload.isEmpty {
+                Button {
+                    if qrURL != nil {
+                        appState.openExternalURLString(qrPayload)
+                    } else {
+                        appState.pasteCustomText(qrPayload, label: "二维码内容")
+                    }
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 9.5, weight: .medium))
+                        Text(qrURL != nil ? "打开二维码" : "复制二维码")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+            }
+
+            if let liveSelected {
+                Button {
+                    appState.pasteCustomText(liveSelected, label: "选中文字")
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.cursor")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("复制选中文字")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+            } else if let ocrText, !ocrText.isEmpty {
                 Button {
                     appState.pasteCustomText(ocrText, label: "识别文字")
                 } label: {
@@ -319,6 +425,34 @@ struct QuickPeekView: View {
             } else {
                 Text(item.conciseStatText)
             }
+
+            if canGenerateQRCode {
+                Button {
+                    showingQRCode.toggle()
+                } label: {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(showingQRCode ? Color.accentColor : Color.secondary.opacity(0.72))
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(showingQRCode ? "返回内容预览" : "生成二维码（手机扫码带走）")
+            }
+
+            if appState.canRepeatPaste(item) {
+                Button {
+                    appState.openRepeatStrip(for: item)
+                } label: {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(appState.isRepeatStripVisible || appState.pendingRepeatCount > 1 ? Color.accentColor : Color.secondary.opacity(0.72))
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("连续粘贴多次（⌘+/⌘- 也可直接调节）")
+            }
         }
         .font(.system(size: 10.5, weight: .regular).monospacedDigit())
         .foregroundStyle(.secondary.opacity(0.75))
@@ -332,12 +466,20 @@ private struct AnalyzedTextPeekView: View {
     let item: ClipboardItem
     let isDark: Bool
     @State private var analyzed: AnalyzedTextPreview?
+    @State private var revealSensitive = false
+
+    private var sensitiveDetection: SensitiveContentDetector.Detection? {
+        guard appState.preferences.maskSensitiveTokens else { return nil }
+        return SensitiveContentDetector.detect(in: item.plainText)
+    }
 
     var body: some View {
         let resolved = analyzed ?? TextPreviewCache.shared.cachedPreview(for: item, isDark: isDark)
 
         Group {
-            if let resolved {
+            if let sensitive = sensitiveDetection, !revealSensitive {
+                maskedSensitiveStage(sensitive)
+            } else if let resolved {
                 content(for: resolved)
             } else {
                 // Lightweight zero-work instant fallback while background analysis finishes (~1–2ms)
@@ -351,6 +493,9 @@ private struct AnalyzedTextPeekView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: item.id) { _, _ in
+            revealSensitive = false
+        }
         .task(id: "\(item.id.uuidString)-\(isDark)") {
             if let cached = TextPreviewCache.shared.cachedPreview(for: item, isDark: isDark) {
                 analyzed = cached
@@ -362,6 +507,50 @@ private struct AnalyzedTextPeekView: View {
                 isDark: isDark
             )
         }
+    }
+
+    private func maskedSensitiveStage(_ detection: SensitiveContentDetector.Detection) -> some View {
+        VStack(spacing: 12) {
+            HStack {
+                semanticPill("\(detection.label) · 已脱敏", tint: .orange)
+                Spacer()
+                Button {
+                    revealSensitive = true
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 10))
+                        Text("显示原文")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(isDark ? 0.08 : 0.05), in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+            }
+
+            Spacer(minLength: 0)
+
+            Image(systemName: "lock.shield")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.orange.opacity(0.85))
+
+            Text(detection.maskedDisplay)
+                .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary.opacity(0.9))
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .padding(.horizontal, 12)
+
+            Text("粘贴时将自动还原为完整原文")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary.opacity(0.75))
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -824,6 +1013,7 @@ private struct AnalyzedTextPeekView: View {
 // MARK: - Universal Single-File Rich Peek (Video Player, Live Office/QL, Live PDF, Animated GIF, ZIP, Code)
 
 private struct SingleFileRichPeekView: View {
+    let itemID: UUID
     let path: String
     let isDark: Bool
 
@@ -1162,12 +1352,13 @@ private struct SingleFileRichPeekView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let img = info.thumbnail {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LiveTextImageView(
+                    itemID: itemID,
+                    cacheKey: "file-\(info.path)",
+                    image: img
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 genericFileCard(info: info)
             }
@@ -1867,19 +2058,26 @@ enum RelativeTimeFormatter {
 }
 
 private struct AsyncBlobPreviewStage: View {
+    let itemID: UUID
     let fullKey: String?
     let thumbKey: String?
     let blobs: BlobStorage
     @State private var fullImage: NSImage?
 
     var body: some View {
-        let resolved = fullImage
-            ?? AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960)
-            ?? AssetCache.shared.cachedBlobImage(forKey: thumbKey, maxPixels: 160)
+        let highRes = fullImage ?? AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960)
+        let thumbFallback = AssetCache.shared.cachedBlobImage(forKey: thumbKey, maxPixels: 160)
 
         ZStack {
-            if let resolved {
-                Image(nsImage: resolved)
+            if let highRes {
+                LiveTextImageView(
+                    itemID: itemID,
+                    cacheKey: "blob-hi-\(fullKey ?? thumbKey ?? itemID.uuidString)",
+                    image: highRes
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if let thumbFallback {
+                Image(nsImage: thumbFallback)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
@@ -1901,6 +2099,143 @@ private struct AsyncBlobPreviewStage: View {
                 blobs: blobs,
                 maxPixels: 960
             )
+        }
+    }
+}
+
+// MARK: - Native VisionKit Live Text Image Preview (Select & Copy Partial Text Inside Images)
+
+private final class LiveTextAnalysisCache {
+    static let shared = LiveTextAnalysisCache()
+
+    private let analyzer = ImageAnalyzer()
+    private var cache: [String: ImageAnalysis] = [:]
+
+    private init() {}
+
+    func cached(forKey key: String) -> ImageAnalysis? {
+        cache[key]
+    }
+
+    func analyze(cacheKey: String, image: NSImage) async -> ImageAnalysis? {
+        guard ImageAnalyzer.isSupported else { return nil }
+        if let existing = cache[cacheKey] {
+            return existing
+        }
+        let config = ImageAnalyzer.Configuration([.text, .machineReadableCode])
+        guard let analysis = try? await analyzer.analyze(image, orientation: .up, configuration: config) else {
+            return nil
+        }
+        if cache.count >= 30 {
+            cache.removeAll()
+        }
+        cache[cacheKey] = analysis
+        return analysis
+    }
+}
+
+private final class LiveTextHostNSView: NSView {
+    let imageView = NSImageView()
+    let overlayView = ImageAnalysisOverlayView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+        imageView.autoresizingMask = [.width, .height]
+        imageView.frame = bounds
+        addSubview(imageView)
+
+        overlayView.preferredInteractionTypes = [.textSelection, .dataDetectors]
+        overlayView.trackingImageView = imageView
+        overlayView.autoresizingMask = [.width, .height]
+        overlayView.frame = bounds
+        addSubview(overlayView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+private struct LiveTextImageView: NSViewRepresentable {
+    let itemID: UUID
+    let cacheKey: String
+    let image: NSImage
+
+    final class Coordinator: NSObject, ImageAnalysisOverlayViewDelegate {
+        var itemID: UUID
+        var lastCacheKey: String = ""
+        var analyzeTask: Task<Void, Never>?
+
+        init(itemID: UUID) {
+            self.itemID = itemID
+        }
+
+        func textSelectionDidChange(_ overlayView: ImageAnalysisOverlayView) {
+            LiveTextSelectionBridge.shared.update(
+                itemID: itemID,
+                selectedText: overlayView.selectedText
+            )
+        }
+
+        func cancelPending() {
+            analyzeTask?.cancel()
+            analyzeTask = nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(itemID: itemID)
+    }
+
+    func makeNSView(context: Context) -> LiveTextHostNSView {
+        let host = LiveTextHostNSView(frame: .zero)
+        host.overlayView.delegate = context.coordinator
+        host.imageView.image = image
+        scheduleAnalysis(on: host, coordinator: context.coordinator)
+        return host
+    }
+
+    func updateNSView(_ nsView: LiveTextHostNSView, context: Context) {
+        context.coordinator.itemID = itemID
+        if nsView.imageView.image !== image {
+            nsView.imageView.image = image
+        }
+        if context.coordinator.lastCacheKey != cacheKey {
+            scheduleAnalysis(on: nsView, coordinator: context.coordinator)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: LiveTextHostNSView, coordinator: Coordinator) {
+        coordinator.cancelPending()
+        nsView.overlayView.analysis = nil
+        nsView.overlayView.delegate = nil
+        LiveTextSelectionBridge.shared.clear(for: coordinator.itemID)
+    }
+
+    private func scheduleAnalysis(on host: LiveTextHostNSView, coordinator: Coordinator) {
+        coordinator.cancelPending()
+        coordinator.lastCacheKey = cacheKey
+        LiveTextSelectionBridge.shared.clear(for: itemID)
+
+        if let cached = LiveTextAnalysisCache.shared.cached(forKey: cacheKey) {
+            host.overlayView.analysis = cached
+            return
+        }
+
+        host.overlayView.analysis = nil
+        let targetKey = cacheKey
+        let targetImage = image
+        coordinator.analyzeTask = Task { @MainActor [weak host] in
+            // 140ms hover settle so rapid list scrubbing spawns ZERO VisionKit Live Text work
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, let host else { return }
+            let result = await LiveTextAnalysisCache.shared.analyze(cacheKey: targetKey, image: targetImage)
+            guard !Task.isCancelled else { return }
+            host.overlayView.analysis = result
         }
     }
 }

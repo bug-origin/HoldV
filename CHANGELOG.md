@@ -5,6 +5,27 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-06
+
+### Added
+- **Repeat Paste ×N (`⌘+` / `⌘-` & Context Menu)**:
+  - Repeat-paste any item 2–50 times with live `RepeatPasteGuard` protection (aborts immediately if the foreground app or pasteboard changes) and generation-guarded cancellation.
+- **Native Drag-Out from History List**:
+  - Drag images, files, folders, links, or text directly out of the floating clipboard list into Finder, chats, Mail, or editors via native AppKit `NSDraggingSource`.
+- **VisionKit Live Text & Bidirectional QR Codes**:
+  - Select and copy text directly on image previews (`Live Text` + `⌘C`), open or copy QR payloads recognized in images/videos (including automatic one-time v2 backfill for previously indexed media), and generate scannable QR codes from links/text in Quick Peek.
+- **Smart Transforms, Image Compression, Custom Aliases & Sensitive Masking**:
+  - Context-menu transforms (domain-scoped URL tracking cleanup preserving original percent-encoding, indentation-safe blank-line removal, JSON pretty/minify, Base64/URL decode, camelCase/snake_case), JPEG compression paste, collision-safe Desktop image export, custom searchable aliases, and automatic visual masking for API keys, tokens, private keys, and SMS verification codes across list, Quick Peek, and Undo strip.
+- **Required Accessibility Setup & 3-Step New-User Onboarding**:
+  - Unified Accessibility authorization window + docked drag-to-authorize pill beside System Settings, removing degraded no-permission fallback states, followed by a minimalist 3-step quick-start guide with Launch at Login toggle.
+- **Pure-Swift Native GitHub Releases Updater**:
+  - Zero-dependency in-app updater checking GitHub Releases every 24h (or manually) with strict HTTPS GitHub host allowlist, CryptoKit SHA-256 verification, Apple `Security.framework` code signature & Developer ID Team ID matching, anti-downgrade check, and atomic same-directory replacement with rollback.
+
+### Fixed
+- Hardened OTP masking to cover carrier-prefixed and dual-OTP SMS messages without exposing real codes, while preserving labeled card tail numbers and dates.
+- Protected pending-undo image/thumbnail/rich-text blobs from intermediate garbage collection during the 4.5s Undo window.
+- Prevented transient file unavailability (e.g. unmounted external drives) or Vision runtime errors from overwriting existing search indexes or prematurely bumping index version.
+
 ## [1.1.1] - 2026-12-04
 
 ### Added

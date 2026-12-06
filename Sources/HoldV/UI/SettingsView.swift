@@ -161,6 +161,10 @@ struct SettingsRootView: View {
                                 Circle()
                                     .fill(Color.orange)
                                     .frame(width: 7, height: 7)
+                            } else if section == .general && appState.updateService.availableRelease != nil {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 7, height: 7)
                             }
                         }
                         .padding(.horizontal, 10)
@@ -182,14 +186,29 @@ struct SettingsRootView: View {
 
             Spacer()
 
-            // Calm trust assurance footer
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.green.opacity(0.85))
-                Text("数据仅存于本机 · 零上传")
-                    .font(.system(size: 10.5))
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    appState.openQuickGuide()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.pages")
+                            .font(.system(size: 11))
+                        Text("查看新手使用引导")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
                     .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+
+                // Calm trust assurance footer
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green.opacity(0.85))
+                    Text("剪贴板仅存本机 · 零上传")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
@@ -305,7 +324,7 @@ private struct GeneralSettingsPage: View {
                             Text(
                                 appState.isCommandVInterceptorActive
                                     ? "⌘V 接替已生效（密码框安全输入下自动退回原生 ⌘V）"
-                                    : "授权「辅助功能」后即刻解锁长按 ⌘V 与自动上屏"
+                                    : "需开启「辅助功能」权限后生效"
                             )
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -313,7 +332,7 @@ private struct GeneralSettingsPage: View {
                             Spacer()
 
                             if !appState.isCommandVInterceptorActive {
-                                Button("拖拽授权 →") {
+                                Button("前往开启 →") {
                                     appState.beginAccessibilityOnboarding()
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -390,6 +409,42 @@ private struct GeneralSettingsPage: View {
                             launchAtLogin = appState.preferencesStore.isLaunchAtLoginEnabled
                         }
                     }
+                }
+            }
+
+            // Card 3: GitHub Releases Updates
+            SettingsCard(title: "软件更新") {
+                VStack(spacing: 0) {
+                    settingsToggleRow(
+                        title: "自动检查 GitHub 新版本（每 24 小时）",
+                        isOn: Binding(
+                            get: { appState.preferences.autoCheckForUpdates },
+                            set: { val in appState.updatePreferences { $0.autoCheckForUpdates = val } }
+                        )
+                    )
+                    cardDivider
+                    HStack(spacing: 10) {
+                        if let release = appState.updateService.availableRelease {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 7, height: 7)
+                            Text("发现新版本 v\(release.version.normalizedString)（当前 v\(appState.updateService.currentVersionString)）")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary)
+                        } else {
+                            Text("当前版本 v\(appState.updateService.currentVersionString) · 通过 GitHub Releases 校验签名更新")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(appState.updateService.availableRelease != nil ? "查看更新…" : "检查更新") {
+                            appState.openUpdateChecker()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                 }
             }
         }
@@ -672,12 +727,12 @@ private struct PrivacySettingsPage: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(appState.isAccessibilityTrusted ? "已授权 · 长按 ⌘V 与自动上屏已就绪" : "尚未授权辅助功能")
+                        Text(appState.isAccessibilityTrusted ? "已授权 · 辅助功能运行正常" : "需要开启辅助功能权限")
                             .font(.system(size: 13.5, weight: .semibold))
                         Text(
                             appState.isAccessibilityTrusted
-                                ? "HoldV 可精准定位光标位置、接替长按 ⌘V 并在选中后无缝自动粘贴。"
-                                : "点击右侧按钮将打开系统设置并弹出悬浮引导卡，直接拖入 HoldV 图标即可完成授权。"
+                                ? "HoldV 已启用长按 ⌘V 接替、光标定位与自动粘贴功能。"
+                                : "HoldV 依赖辅助功能才能正常运行，点击右侧前往开启权限。"
                         )
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -688,7 +743,7 @@ private struct PrivacySettingsPage: View {
 
                     VStack(alignment: .trailing, spacing: 6) {
                         if !appState.isAccessibilityTrusted {
-                            Button("打开拖拽授权") {
+                            Button("前往开启") {
                                 appState.beginAccessibilityOnboarding()
                             }
                             .buttonStyle(.borderedProminent)
@@ -714,6 +769,21 @@ private struct PrivacySettingsPage: View {
                         )
                     )
                     Text("自动识别并跳过包含 org.nspasteboard.ConcealedType、TransientType 等行业隐私标准的剪贴板数据。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+
+                    cardDivider
+
+                    settingsToggleRow(
+                        title: "敏感凭证自动打码显示（API Key / Token / 验证码）",
+                        isOn: Binding(
+                            get: { appState.preferences.maskSensitiveTokens },
+                            set: { val in appState.updatePreferences { $0.maskSensitiveTokens = val } }
+                        )
+                    )
+                    Text("在历史列表与侧边预览中默认遮罩显示密钥和验证码，点击粘贴时仍自动还原为完整原文。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 14)

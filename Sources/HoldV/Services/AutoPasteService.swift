@@ -24,9 +24,15 @@ final class AutoPasteService {
 
     private let pasteboard: NSPasteboard
     private let logger = Logger(subsystem: "com.holdv.app", category: "AutoPaste")
+    private let repeatPasteScheduler = RepeatPasteScheduler()
 
     init(pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
+    }
+
+    /// Cancels any in-flight multi-paste sequence immediately.
+    func cancelPendingRepeatPaste() {
+        repeatPasteScheduler.cancel()
     }
 
     /// Writes the selected item to NSPasteboard immediately. Returns whether write succeeded.
@@ -89,7 +95,7 @@ final class AutoPasteService {
         }
     }
 
-    /// Writes plain string directly (used for color format copy buttons HEX/RGB/HSL).
+    /// Writes plain string directly (used for color format copy buttons HEX/RGB/HSL and transforms).
     func writeRawString(_ text: String) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -97,12 +103,109 @@ final class AutoPasteService {
         pasteboard.setData(Data([1]), forType: markerType)
     }
 
-    /// Synthesizes Cmd+V after the floating panel yields key focus back to the previous app.
-    func sendCommandV(afterDelayMilliseconds delayMs: UInt64 = 40) {
-        Task {
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            Self.postImmediateCommandV()
+    /// Compresses a clipboard image (or local image file) to JPEG and places it onto NSPasteboard.
+    /// Returns compressed byte size if successful.
+    func writeCompressedImageToPasteboard(
+        item: ClipboardItem,
+        blobs: BlobStorage,
+        maxDimension: CGFloat = 1920,
+        quality: CGFloat = 0.80
+    ) -> Int64? {
+        let sourceData: Data?
+        if item.kind == .image, let key = item.imageBlobKey {
+            sourceData = blobs.loadData(forKey: key)
+        } else if let path = item.singleImageFilePath {
+            sourceData = try? Data(contentsOf: URL(fileURLWithPath: path))
+        } else {
+            sourceData = nil
         }
+
+        guard let sourceData,
+              let source = CGImageSourceCreateWithData(sourceData as CFData, nil) else {
+            return nil
+        }
+
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        guard let jpegData = rep.representation(
+            using: .jpeg,
+            properties: [.compressionFactor: quality]
+        ) else {
+            return nil
+        }
+
+        pasteboard.clearContents()
+        pasteboard.setData(jpegData, forType: NSPasteboard.PasteboardType("public.jpeg"))
+        if let nsImg = NSImage(data: jpegData), let tiff = nsImg.tiffRepresentation {
+            pasteboard.setData(tiff, forType: .tiff)
+        }
+        let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
+        pasteboard.setData(Data([1]), forType: markerType)
+        return Int64(jpegData.count)
+    }
+
+    /// Saves a clipboard image directly to ~/Desktop with a unique, non-overwriting timestamped filename.
+    func saveImageToDesktop(item: ClipboardItem, blobs: BlobStorage) -> URL? {
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop", isDirectory: true)
+
+        if item.kind == .image, let key = item.imageBlobKey, let data = blobs.loadData(forKey: key) {
+            do {
+                return try UniqueFileSaver.saveData(data, toDirectory: desktop, prefix: "HoldV", fileExtension: "png")
+            } catch {
+                logger.error("Failed to save image to Desktop: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+
+        if let path = item.singleImageFilePath {
+            let src = URL(fileURLWithPath: path)
+            do {
+                return try UniqueFileSaver.copyFile(at: src, toDirectory: desktop, prefix: "HoldV")
+            } catch {
+                logger.error("Failed to copy image to Desktop: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Synthesizes 1..50 Cmd+V keystrokes after the floating panel yields key focus back to the previous app.
+    /// Captures both the target foreground application PID and pasteboard generation up front, and aborts
+    /// immediately before any stroke if either changes (e.g., user switches apps or copies new content).
+    func sendCommandV(afterDelayMilliseconds delayMs: UInt64 = 40, repeatCount: Int = 1) {
+        let guardSnapshot = RepeatPasteGuard(
+            expectedAppPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            expectedChangeCount: pasteboard.changeCount
+        )
+
+        repeatPasteScheduler.schedule(
+            delayNanoseconds: delayMs * 1_000_000,
+            intervalNanoseconds: 48_000_000,
+            repeatCount: repeatCount,
+            guardSnapshot: guardSnapshot,
+            currentState: { [weak self] in
+                (
+                    pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                    changeCount: self?.pasteboard.changeCount ?? -1
+                )
+            },
+            onStep: {
+                Self.postImmediateCommandV()
+            },
+            onAborted: { [weak self] idx, total in
+                self?.logger.info("Stopped synthetic paste at \(idx)/\(total): target app or pasteboard changed")
+            }
+        )
     }
 
     static func postImmediateCommandV() {

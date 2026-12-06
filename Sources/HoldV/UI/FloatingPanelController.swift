@@ -108,6 +108,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     func show(anchoredTo explicitAnchorRect: NSRect?, holdingCommand: Bool) {
+        guard AccessibilityService.isTrusted else {
+            appState.onAccessibilityRevoked?()
+            return
+        }
         let panel = ensurePanel()
         appState.prepareForDisplay()
 
@@ -172,8 +176,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowDidResignKey(_ notification: Notification) {
-        // Never dismiss prematurely while a SwiftUI Menu or contextMenu is tracking inside the panel.
-        guard RunLoop.current.currentMode != .eventTracking else { return }
+        // Never dismiss prematurely while a SwiftUI Menu, contextMenu, or native drag session is active.
+        guard RunLoop.current.currentMode != .eventTracking, !appState.isDraggingRow else { return }
         if isVisible {
             dismiss(immediately: false)
         }
@@ -506,7 +510,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isVisible else { return }
+                guard let self, self.isVisible, !self.appState.isDraggingRow else { return }
                 let mouse = NSEvent.mouseLocation
                 if let p = self.panel, NSMouseInRect(mouse, p.frame.insetBy(dx: Self.mainHalo, dy: Self.mainHalo), false) { return }
                 if let q = self.peekPanel, q.isVisible, NSMouseInRect(mouse, q.frame.insetBy(dx: Self.peekHalo, dy: Self.peekHalo), false) { return }
@@ -542,14 +546,39 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let code = Int(event.keyCode)
 
-        // Escape: clear search first if non-empty, otherwise dismiss smoothly
+        // Escape: cancel alias edit -> close repeat strip -> clear search -> dismiss smoothly
         if code == kVK_Escape {
-            if !appState.searchQuery.isEmpty {
+            if appState.editingAliasItem != nil {
+                appState.cancelEditingAlias()
+            } else if appState.isRepeatStripVisible || appState.pendingRepeatCount > 1 {
+                appState.dismissRepeatStrip(resetCount: true)
+            } else if !appState.searchQuery.isEmpty {
                 appState.searchQuery = ""
             } else {
                 dismiss(immediately: false)
             }
             return true
+        }
+
+        // While typing a custom alias in the bottom whisper strip, only intercept Escape & Return
+        if appState.editingAliasItem != nil {
+            if code == kVK_Return || code == kVK_ANSI_KeypadEnter {
+                appState.saveEditingAlias()
+                return true
+            }
+            return false
+        }
+
+        // Cmd + '=' / '+' and Cmd + '-' -> Adjust Repeat Paste count (×2, ×3, ×4 ... ×50)
+        if flags == .command || flags == [.command, .shift] {
+            if code == kVK_ANSI_Equal || code == kVK_ANSI_KeypadPlus {
+                appState.adjustRepeatCount(delta: 1)
+                return true
+            }
+            if code == kVK_ANSI_Minus || code == kVK_ANSI_KeypadMinus {
+                appState.adjustRepeatCount(delta: -1)
+                return true
+            }
         }
 
         // Up / Down arrows, Ctrl+P / Ctrl+N, Tab / Shift+Tab
@@ -604,9 +633,14 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             return true
         }
 
-        // Cmd + C -> Copy without auto-pasting (when no text selected in search field)
+        // Cmd + C -> Copy Live Text selection if present, otherwise copy selected item without auto-pasting
         if flags == .command && code == kVK_ANSI_C {
             if !searchFieldHasSelectedText() {
+                let liveSelected = LiveTextSelectionBridge.shared.selectedText
+                if !liveSelected.isEmpty {
+                    appState.copyCustomTextOnly(liveSelected, label: "选中文字")
+                    return true
+                }
                 appState.commitSelection(mode: .copyOnly)
                 return true
             }

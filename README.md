@@ -33,8 +33,8 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
   - Every previewable item auto-previews cleanly beside the list — live muted-loop **inline video playback** (`AVPlayerLayer` with play/pause, unmute & scrub), interactive **Word / Excel / PPT / iWork / 3D / Fonts** (`QLPreviewView`), multi-page scrollable **PDF** (`PDFView`), animated **GIFs**, **20+ language syntax highlighting**, **Markdown**, **CSV/TSV tables**, **JWT & Unix timestamps**, and zero-subprocess **ZIP** tree inspection.
 - **120Hz Locked Performance**:
   - Cached `O(1)` search indexes, precomputed `Equatable` row models, progressive virtual paging, and 100% off-main-thread `@concurrent` thumbnail/PDF/folder decoding keep scrolling silky smooth even with thousands of items.
-- **100% Local & Trustworthy**:
-  - Zero network calls, zero telemetry, local SQLite (WAL) + SHA-256 content-addressed blobs, automatic password-manager & `nspasteboard.org` privacy-marker filtering. See [SECURITY.md](SECURITY.md).
+- **Local-First Privacy & Trustworthy Updates**:
+  - Your clipboard history stays 100% on your Mac (SQLite WAL + SHA-256 content-addressed blobs, zero telemetry, automatic password-manager & `nspasteboard.org` filtering, plus visual masking for API keys & SMS codes). Optional read-only GitHub Releases update checks verify SHA-256 + Apple Developer ID Team ID before atomic self-update. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -64,7 +64,9 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 | Quick cycle & paste (`⌘Tab` style) | Hold `⌘` + tap `V` repeatedly, release `⌘` |
 | Paste selected item | Single-click · `↩` · `⌘1`–`⌘9` |
 | Paste as plain text / file path | `⌥+Click` · `⇧↩` · `⇧⌘1`–`⇧⌘9` |
-| Copy without auto-pasting | `⌘C` |
+| Repeat paste ×N (2–50 times) | `⌘+` / `⌘-` · right-click **Repeat Paste** |
+| Drag image / file / text directly out | Click and drag any history row |
+| Copy without auto-pasting | `⌘C` (copies Live Text selection on images if selected) |
 | Pin / Unpin favorite | Click inline pin icon · `⌘P` |
 | Delete item (with 4.5s Undo) | `⌘⌫` (then `⌘Z` to undo) |
 | Open link / Reveal file in Finder | `⌘O` |
@@ -75,7 +77,7 @@ Most clipboard managers force you to memorize a new shortcut, open a heavy windo
 ## Download & Install
 
 ### Pre-built Release (Recommended)
-Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.1-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**.
+Download the latest Developer ID–signed and Apple-notarized **`HoldV-1.1.2-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest), open the DMG, and drag **HoldV** into **Applications**. Future updates can be installed in one click directly inside HoldV via GitHub Releases.
 
 ### Build from Source
 
@@ -116,7 +118,7 @@ To enable **Hold `⌘V`**, **exact caret positioning**, and **instant auto-paste
 
 ## Privacy & Security
 
-HoldV never connects to the internet. Your history lives strictly in `~/Library/Application Support/HoldV/` and password managers / concealed pasteboard entries are skipped automatically. Read [SECURITY.md](SECURITY.md) for full details.
+Your clipboard history never leaves your Mac (`~/Library/Application Support/HoldV/`). Password managers and concealed pasteboard entries are skipped automatically, and sensitive tokens/OTP codes are masked visually by default. Optional read-only update checks query only public GitHub Releases metadata and can be disabled anytime in Preferences. Read [SECURITY.md](SECURITY.md) for full details.
 
 ## Contributing & License
 

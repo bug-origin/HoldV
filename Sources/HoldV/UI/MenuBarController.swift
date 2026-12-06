@@ -9,16 +9,22 @@ final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let appState: AppState
     private let onToggleAtRect: (NSRect?) -> Void
+    private let onShowQuickGuide: () -> Void
+    private let onCheckForUpdates: () -> Void
     private let onOpenSettings: () -> Void
     private var pulseResetTask: Task<Void, Never>?
 
     init(
         appState: AppState,
         onToggleAtRect: @escaping (NSRect?) -> Void,
+        onShowQuickGuide: @escaping () -> Void,
+        onCheckForUpdates: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
     ) {
         self.appState = appState
         self.onToggleAtRect = onToggleAtRect
+        self.onShowQuickGuide = onShowQuickGuide
+        self.onCheckForUpdates = onCheckForUpdates
         self.onOpenSettings = onOpenSettings
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
@@ -33,6 +39,13 @@ final class MenuBarController: NSObject {
 
     func updateIcon(pulsing: Bool) {
         guard let button = statusItem.button else { return }
+        if !appState.isAccessibilityTrusted {
+            button.image = HoldVMenuBarIcon.image(for: .normal)
+            button.appearsDisabled = true
+            button.toolTip = "HoldV（需先开启辅助功能权限 · 点击查看指引）"
+            return
+        }
+
         let state: HoldVMenuBarIcon.State
         if appState.isPaused {
             state = .paused
@@ -79,6 +92,32 @@ final class MenuBarController: NSObject {
     private func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
 
+        // No degraded mode: when Accessibility isn't granted, only offer setup + quit.
+        if !AccessibilityService.isTrusted {
+            let axItem = NSMenuItem(
+                title: "开启辅助功能权限…",
+                action: #selector(handleOpenAccessibility),
+                keyEquivalent: ""
+            )
+            axItem.target = self
+            menu.addItem(axItem)
+
+            menu.addItem(.separator())
+
+            let quitItem = NSMenuItem(
+                title: "退出 HoldV",
+                action: #selector(handleQuit),
+                keyEquivalent: "q"
+            )
+            quitItem.target = self
+            menu.addItem(quitItem)
+
+            statusItem.menu = menu
+            button.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+
         let openItem = NSMenuItem(
             title: "打开剪贴板历史",
             action: #selector(handleOpenFromMenu),
@@ -97,17 +136,6 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
-        if !AccessibilityService.isTrusted {
-            let axItem = NSMenuItem(
-                title: "开启辅助功能（支持自动粘贴）…",
-                action: #selector(handleOpenAccessibility),
-                keyEquivalent: ""
-            )
-            axItem.target = self
-            menu.addItem(axItem)
-            menu.addItem(.separator())
-        }
-
         let clearItem = NSMenuItem(
             title: "清空未置顶历史",
             action: #selector(handleClearUnpinned),
@@ -116,6 +144,27 @@ final class MenuBarController: NSObject {
         clearItem.target = self
         clearItem.isEnabled = !appState.allItems.allSatisfy(\.isPinned)
         menu.addItem(clearItem)
+
+        let guideItem = NSMenuItem(
+            title: "使用引导…",
+            action: #selector(handleShowQuickGuide),
+            keyEquivalent: ""
+        )
+        guideItem.target = self
+        menu.addItem(guideItem)
+
+        let updateTitle: String = if let release = appState.updateService.availableRelease {
+            "发现新版本 v\(release.version.normalizedString)…"
+        } else {
+            "检查更新…"
+        }
+        let updateItem = NSMenuItem(
+            title: updateTitle,
+            action: #selector(handleCheckForUpdates),
+            keyEquivalent: ""
+        )
+        updateItem.target = self
+        menu.addItem(updateItem)
 
         let prefsItem = NSMenuItem(
             title: "偏好设置…",
@@ -138,6 +187,14 @@ final class MenuBarController: NSObject {
         statusItem.menu = menu
         button.performClick(nil)
         statusItem.menu = nil
+    }
+
+    @objc private func handleShowQuickGuide() {
+        onShowQuickGuide()
+    }
+
+    @objc private func handleCheckForUpdates() {
+        onCheckForUpdates()
     }
 
     @objc private func handleOpenFromMenu() {

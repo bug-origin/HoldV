@@ -14,6 +14,10 @@ struct IndexedContentResult: Sendable {
     let itemID: UUID
     let ocrText: String?
     let visualTags: String?
+    let qrPayload: String?
+    /// True when the backing image/file was readable and analyzed; false when missing/unreadable
+    /// so historical metadata is never wiped during a version backfill.
+    let didAnalyzeSource: Bool
 }
 
 /// Low-priority, strictly serial, 100% offline background content indexing engine powered by
@@ -28,6 +32,7 @@ final class MediaContentIndexer {
 
     @ObservationIgnored private var queue: [IndexJob] = []
     @ObservationIgnored private var queuedIDs: Set<UUID> = []
+    @ObservationIgnored private var retryTracker = ContentIndexRetryTracker(cooldownInterval: 600)
     @ObservationIgnored private var workerTask: Task<Void, Never>?
     @ObservationIgnored private var onItemIndexed: ((IndexedContentResult) -> Void)?
 
@@ -44,26 +49,12 @@ final class MediaContentIndexer {
     }
 
     static func isEligibleForIndexing(_ item: ClipboardItem) -> Bool {
-        switch item.kind {
-        case .image:
-            return item.imageBlobKey != nil
-        case .file:
-            guard item.filePaths.count == 1, let path = item.filePaths.first else { return false }
-            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-            if ClipboardItem.imageFileExtensions.contains(ext) { return true }
-            if ["mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "ts"].contains(ext) { return true }
-            if ext == "pdf" { return true }
-            if ["docx", "xlsx", "pptx", "rtf"].contains(ext) { return true }
-            if FilePreviewCategory.classify(path: path) == .textCode { return true }
-            return false
-        default:
-            return false
-        }
+        item.isEligibleForContentIndexing
     }
 
     /// Enqueues a newly captured item at the front of the serial queue for rapid indexing (~80–300ms).
     func enqueueImmediate(_ item: ClipboardItem, blobs: BlobStorage, enabled: Bool) {
-        guard enabled, item.contentIndexedAt == nil, Self.isEligibleForIndexing(item) else { return }
+        guard enabled, item.needsContentIndexing, retryTracker.canAttempt(item.id) else { return }
         guard queuedIDs.insert(item.id).inserted else { return }
 
         let job = makeJob(for: item, blobs: blobs, isBackfill: false)
@@ -72,11 +63,12 @@ final class MediaContentIndexer {
         startWorkerIfNeeded()
     }
 
-    /// Quietly schedules unindexed historical items (newest first, capped per session) in the background.
+    /// Quietly schedules unindexed historical items and legacy v1 images/videos awaiting one-time v2 QR backfill.
     func enqueueBackfill(_ items: [ClipboardItem], blobs: BlobStorage, enabled: Bool, limit: Int = 120) {
         guard enabled else { return }
+        let now = Date()
         var added = 0
-        for item in items where item.contentIndexedAt == nil && Self.isEligibleForIndexing(item) {
+        for item in items where item.needsContentIndexing && retryTracker.canAttempt(item.id, now: now) {
             guard added < limit else { break }
             if queuedIDs.insert(item.id).inserted {
                 queue.append(makeJob(for: item, blobs: blobs, isBackfill: true))
@@ -87,6 +79,10 @@ final class MediaContentIndexer {
         if !queue.isEmpty {
             startWorkerIfNeeded()
         }
+    }
+
+    func resetRetryCooldowns() {
+        retryTracker.resetAll()
     }
 
     func stop() {
@@ -124,6 +120,11 @@ final class MediaContentIndexer {
                 self.queuedIDs.remove(job.itemID)
 
                 guard !Task.isCancelled else { break }
+                if result.didAnalyzeSource {
+                    self.retryTracker.recordSuccess(for: job.itemID)
+                } else {
+                    self.retryTracker.recordFailure(for: job.itemID)
+                }
                 self.onItemIndexed?(result)
 
                 // Gentle breathing room between background backfill jobs to keep CPU & battery whisper-quiet
@@ -151,26 +152,28 @@ nonisolated private enum BackgroundVisionWorker {
         switch job.kind {
         case .image:
             guard let url = job.imageBlobURL,
-                  let cgImage = loadDownscaledCGImage(url: url, maxPixels: 1600) else {
-                return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil)
+                  let cgImage = loadDownscaledCGImage(url: url, maxPixels: 1600),
+                  let vision = await analyzeCGImageOffPool(cgImage) else {
+                return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
             }
-            let vision = await analyzeCGImageOffPool(cgImage)
             let tags = VisionTagDictionary.expand(identifiers: vision.classificationIDs).searchableText
             return IndexedContentResult(
                 itemID: job.itemID,
                 ocrText: normalizedNonEmpty(vision.ocrLines.joined(separator: "\n")),
-                visualTags: normalizedNonEmpty(tags)
+                visualTags: normalizedNonEmpty(tags),
+                qrPayload: normalizedNonEmpty(vision.firstBarcodePayload),
+                didAnalyzeSource: true
             )
 
         case .file:
             guard let path = job.filePath,
                   FileManager.default.fileExists(atPath: path) else {
-                return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil)
+                return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
             }
             return await indexSingleFile(itemID: job.itemID, path: path)
 
         default:
-            return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil)
+            return IndexedContentResult(itemID: job.itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
         }
     }
 
@@ -181,29 +184,39 @@ nonisolated private enum BackgroundVisionWorker {
 
         switch category {
         case .image:
-            guard let cgImage = loadDownscaledCGImage(url: url, maxPixels: 1600) else {
-                return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil)
+            guard let cgImage = loadDownscaledCGImage(url: url, maxPixels: 1600),
+                  let vision = await analyzeCGImageOffPool(cgImage) else {
+                return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
             }
-            let vision = await analyzeCGImageOffPool(cgImage)
             let tags = VisionTagDictionary.expand(identifiers: vision.classificationIDs).searchableText
             return IndexedContentResult(
                 itemID: itemID,
                 ocrText: normalizedNonEmpty(vision.ocrLines.joined(separator: "\n")),
-                visualTags: normalizedNonEmpty(tags)
+                visualTags: normalizedNonEmpty(tags),
+                qrPayload: normalizedNonEmpty(vision.firstBarcodePayload),
+                didAnalyzeSource: true
             )
 
         case .video:
             return await indexVideoFile(itemID: itemID, url: url)
 
         case .pdf:
-            let text = extractPDFText(url: url, maxPages: 12)
+            guard let doc = PDFDocument(url: url), doc.pageCount > 0 else {
+                return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
+            }
+            let text = extractPDFText(from: doc, maxPages: 12)
             return IndexedContentResult(
                 itemID: itemID,
                 ocrText: normalizedNonEmpty(text),
-                visualTags: nil
+                visualTags: nil,
+                qrPayload: nil,
+                didAnalyzeSource: true
             )
 
         case .document:
+            guard FileManager.default.isReadableFile(atPath: path) else {
+                return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
+            }
             let text: String? = switch ext {
             case "docx", "xlsx", "pptx":
                 extractOfficeXMLText(url: url, fileExtension: ext)
@@ -215,19 +228,26 @@ nonisolated private enum BackgroundVisionWorker {
             return IndexedContentResult(
                 itemID: itemID,
                 ocrText: normalizedNonEmpty(text),
-                visualTags: nil
+                visualTags: nil,
+                qrPayload: nil,
+                didAnalyzeSource: true
             )
 
         case .textCode:
+            guard FileManager.default.isReadableFile(atPath: path) else {
+                return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
+            }
             let text = readSafeUTF8Prefix(url: url, maxBytes: 4096)
             return IndexedContentResult(
                 itemID: itemID,
                 ocrText: normalizedNonEmpty(text),
-                visualTags: nil
+                visualTags: nil,
+                qrPayload: nil,
+                didAnalyzeSource: true
             )
 
         default:
-            return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil)
+            return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
         }
     }
 
@@ -236,7 +256,7 @@ nonisolated private enum BackgroundVisionWorker {
     private static func indexVideoFile(itemID: UUID, url: URL) async -> IndexedContentResult {
         let asset = AVURLAsset(url: url)
         guard let isPlayable = try? await asset.load(.isPlayable), isPlayable else {
-            return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil)
+            return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
         }
 
         let durationSeconds = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
@@ -276,17 +296,28 @@ nonisolated private enum BackgroundVisionWorker {
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
 
         var labelScores: [String: Float] = [:]
+        var detectedQR: String?
+        var analyzedFrameCount = 0
 
         for time in sampleTimes {
             if Task.isCancelled { break }
-            guard let frame = try? await generator.image(at: time) else { continue }
-            let vision = await analyzeCGImageOffPool(frame.image)
+            guard let frame = try? await generator.image(at: time),
+                  let vision = await analyzeCGImageOffPool(frame.image) else { continue }
+            analyzedFrameCount += 1
             for line in vision.ocrLines {
                 appendUniqueLine(line, into: &mergedLines, seen: &seenLines)
+            }
+            if detectedQR == nil, let qr = vision.firstBarcodePayload {
+                detectedQR = qr
             }
             for (label, conf) in vision.scoredLabels {
                 labelScores[label] = max(labelScores[label] ?? 0, conf)
             }
+        }
+
+        // Only mark video indexing succeeded if at least one keyframe completed Vision analysis cleanly.
+        guard analyzedFrameCount > 0 else {
+            return IndexedContentResult(itemID: itemID, ocrText: nil, visualTags: nil, qrPayload: nil, didAnalyzeSource: false)
         }
 
         let topLabels = labelScores
@@ -298,7 +329,9 @@ nonisolated private enum BackgroundVisionWorker {
         return IndexedContentResult(
             itemID: itemID,
             ocrText: normalizedNonEmpty(mergedLines.joined(separator: "\n")),
-            visualTags: normalizedNonEmpty(tags)
+            visualTags: normalizedNonEmpty(tags),
+            qrPayload: normalizedNonEmpty(detectedQR),
+            didAnalyzeSource: true
         )
     }
 
@@ -308,9 +341,10 @@ nonisolated private enum BackgroundVisionWorker {
         let ocrLines: [String]
         let classificationIDs: [String]
         let scoredLabels: [(String, Float)]
+        let firstBarcodePayload: String?
     }
 
-    private static func analyzeCGImageOffPool(_ cgImage: CGImage) async -> VisionAnalysisResult {
+    private static func analyzeCGImageOffPool(_ cgImage: CGImage) async -> VisionAnalysisResult? {
         await withCheckedContinuation { continuation in
             visionQueue.async {
                 continuation.resume(returning: analyzeCGImage(cgImage))
@@ -318,7 +352,7 @@ nonisolated private enum BackgroundVisionWorker {
         }
     }
 
-    private static func analyzeCGImage(_ cgImage: CGImage) -> VisionAnalysisResult {
+    private static func analyzeCGImage(_ cgImage: CGImage) -> VisionAnalysisResult? {
         autoreleasepool {
             let textReq = VNRecognizeTextRequest()
             textReq.recognitionLevel = .accurate
@@ -330,10 +364,15 @@ nonisolated private enum BackgroundVisionWorker {
             let barcodeReq = VNDetectBarcodesRequest()
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            try? handler.perform([textReq, classifyReq, barcodeReq])
+            do {
+                try handler.perform([textReq, classifyReq, barcodeReq])
+            } catch {
+                return nil
+            }
 
             var lines: [String] = []
             var seen = Set<String>()
+            var firstBarcode: String?
 
             if let textObs = textReq.results {
                 for obs in textObs {
@@ -346,7 +385,13 @@ nonisolated private enum BackgroundVisionWorker {
             if let barcodeObs = barcodeReq.results {
                 for obs in barcodeObs {
                     if let payload = obs.payloadStringValue {
-                        appendUniqueLine(payload, into: &lines, seen: &seen)
+                        let cleaned = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty {
+                            if firstBarcode == nil {
+                                firstBarcode = cleaned
+                            }
+                            appendUniqueLine(cleaned, into: &lines, seen: &seen)
+                        }
                     }
                 }
             }
@@ -363,15 +408,15 @@ nonisolated private enum BackgroundVisionWorker {
             return VisionAnalysisResult(
                 ocrLines: lines,
                 classificationIDs: scoredLabels.map(\.0),
-                scoredLabels: scoredLabels
+                scoredLabels: scoredLabels,
+                firstBarcodePayload: firstBarcode
             )
         }
     }
 
     // MARK: - Native PDF, RTF & Pure-Swift Office (DOCX / XLSX / PPTX) Text Extractors
 
-    private static func extractPDFText(url: URL, maxPages: Int) -> String? {
-        guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { return nil }
+    private static func extractPDFText(from doc: PDFDocument, maxPages: Int) -> String? {
         var chunks: [String] = []
         var charTotal = 0
         for idx in 0..<min(doc.pageCount, maxPages) {

@@ -200,6 +200,18 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
     public var visualTags: String?
     /// Timestamp when background content indexing finished (`nil` = pending indexing).
     public var contentIndexedAt: Date?
+    /// Schema version of background content indexing (`0` = unindexed, `1` = v1.1.1, `2` = v1.1.2+ with QR backfill).
+    public var contentIndexVersion: Int
+    /// Optional user-assigned short alias/label (e.g. "开票信息", "公司地址") for instant search.
+    public var customAlias: String?
+    /// First QR/barcode payload recognized inside an image or video frame.
+    public var detectedQRPayload: String?
+
+    /// Current schema version of background content indexing:
+    /// - 0: never indexed
+    /// - 1: OCR + visual tags + document text (v1.1.1)
+    /// - 2: adds dedicated QR/barcode payload extraction for images and video keyframes (v1.1.2+)
+    public static let currentContentIndexVersion: Int = 2
 
     public init(
         id: UUID = UUID(),
@@ -224,7 +236,10 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         lastUsedAt: Date? = nil,
         ocrText: String? = nil,
         visualTags: String? = nil,
-        contentIndexedAt: Date? = nil
+        contentIndexedAt: Date? = nil,
+        contentIndexVersion: Int = 0,
+        customAlias: String? = nil,
+        detectedQRPayload: String? = nil
     ) {
         self.id = id
         self.contentHash = contentHash
@@ -249,6 +264,9 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         self.ocrText = ocrText
         self.visualTags = visualTags
         self.contentIndexedAt = contentIndexedAt
+        self.contentIndexVersion = contentIndexVersion
+        self.customAlias = customAlias
+        self.detectedQRPayload = detectedQRPayload
     }
 
     public var colorDescriptor: ColorDescriptor? {
@@ -265,6 +283,53 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif",
         "svg", "ico", "icns", "raw", "dng", "cr2", "nef", "arw"
     ]
+
+    public static let videoFileExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "mkv", "avi", "webm", "flv", "wmv", "ts"
+    ]
+
+    /// Whether this item can be analyzed by the offline media/document content indexer.
+    public var isEligibleForContentIndexing: Bool {
+        switch kind {
+        case .image:
+            return imageBlobKey != nil
+        case .file:
+            guard filePaths.count == 1, let path = filePaths.first else { return false }
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            if Self.imageFileExtensions.contains(ext) { return true }
+            if Self.videoFileExtensions.contains(ext) { return true }
+            if ext == "pdf" { return true }
+            if ["docx", "xlsx", "pptx", "rtf"].contains(ext) { return true }
+            if FilePreviewCategory.classify(path: path) == .textCode { return true }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// Whether this item is an image or video whose Vision pass extracts QR/barcode payloads.
+    public var isVisualMediaForIndexing: Bool {
+        switch kind {
+        case .image:
+            return imageBlobKey != nil
+        case .file:
+            guard filePaths.count == 1, let path = filePaths.first else { return false }
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            return Self.imageFileExtensions.contains(ext) || Self.videoFileExtensions.contains(ext)
+        default:
+            return false
+        }
+    }
+
+    /// Whether the background indexer should schedule this item (either never indexed,
+    /// or a legacy v1 image/video awaiting one-time v2 QR backfill).
+    public var needsContentIndexing: Bool {
+        guard isEligibleForContentIndexing else { return false }
+        if contentIndexedAt == nil {
+            return true
+        }
+        return contentIndexVersion < Self.currentContentIndexVersion && isVisualMediaForIndexing
+    }
 
     /// If this item is a single local file that still exists on disk, returns its path.
     public var singleExistingFilePath: String? {
@@ -569,6 +634,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var playHapticFeedback: Bool
     public var showMenuBarCapturePulse: Bool
     public var enableMediaContentIndexing: Bool
+    public var maskSensitiveTokens: Bool
+    public var autoCheckForUpdates: Bool
 
     public init(
         commandVMode: CommandVMode = .longPress,
@@ -582,7 +649,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         ignoredApps: [IgnoredApp] = PrivacyPolicy.defaultIgnoredApps,
         playHapticFeedback: Bool = true,
         showMenuBarCapturePulse: Bool = true,
-        enableMediaContentIndexing: Bool = true
+        enableMediaContentIndexing: Bool = true,
+        maskSensitiveTokens: Bool = true,
+        autoCheckForUpdates: Bool = true
     ) {
         self.commandVMode = commandVMode
         self.commandVLongPressMs = commandVLongPressMs
@@ -596,6 +665,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.playHapticFeedback = playHapticFeedback
         self.showMenuBarCapturePulse = showMenuBarCapturePulse
         self.enableMediaContentIndexing = enableMediaContentIndexing
+        self.maskSensitiveTokens = maskSensitiveTokens
+        self.autoCheckForUpdates = autoCheckForUpdates
     }
 
     // Backward-compatible decoding so existing saved preferences smoothly inherit new defaults.
@@ -613,5 +684,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.playHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .playHapticFeedback) ?? true
         self.showMenuBarCapturePulse = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCapturePulse) ?? true
         self.enableMediaContentIndexing = try c.decodeIfPresent(Bool.self, forKey: .enableMediaContentIndexing) ?? true
+        self.maskSensitiveTokens = try c.decodeIfPresent(Bool.self, forKey: .maskSensitiveTokens) ?? true
+        self.autoCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckForUpdates) ?? true
     }
 }

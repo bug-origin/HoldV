@@ -4,12 +4,12 @@ HoldV is a clipboard manager, which means trust and privacy are non-negotiable. 
 
 ## Privacy Architecture
 
-1. **100% Local & Offline**
-   - HoldV makes **zero network requests**, includes **zero third-party dependencies**, and collects **zero telemetry or analytics**.
-   - All clipboard history is persisted exclusively on your Mac inside:
+1. **Local-First Storage & Transparent Update Checks**
+   - All clipboard history, OCR indexes, and thumbnails are persisted exclusively on your Mac with **zero third-party dependencies** and **zero telemetry or analytics**:
      `~/Library/Application Support/HoldV/`
      - `history.sqlite` (SQLite in WAL mode)
      - `blobs/` (content-addressed SHA-256 binary payloads & thumbnails)
+   - HoldV never uploads clipboard contents. Optional update checks perform a read-only HTTPS request to GitHub Releases (`api.github.com/repos/bug-origin/HoldV/releases/latest`) at most once every 24 hours (configurable under **Preferences → General**) and strictly enforce HTTPS GitHub host allowlists, SHA-256 verification, Apple code-signature validity, Developer ID Team ID matching, and anti-downgrade version checks before installing.
 
 2. **Automatic Sensitive Content Protection**
    - HoldV follows the [nspasteboard.org](http://nspasteboard.org/) convention and automatically ignores pasteboard entries tagged with:
@@ -20,13 +20,13 @@ HoldV is a clipboard manager, which means trust and privacy are non-negotiable. 
      - `de.petermaurer.TransientPasteboardType`
      - `com.typeit4me.clipping`
    - Common password managers (Apple Passwords, Keychain Access, 1Password, Bitwarden, KeePassXC, Dashlane) are excluded by default and can be customized under **Preferences → Privacy & Permissions**.
+   - API keys, bearer tokens, private keys, and labeled SMS/2FA verification codes are masked visually across the list, Quick Peek, and Undo strip by default while restoring the exact original text on paste.
 
 3. **System Permissions Explained**
-   - **Accessibility (Optional, recommended)**: Used strictly for three local features:
+   - **Accessibility (Required)**: Used strictly for three local features:
      1. Reading the active text cursor coordinates so the popover appears directly at your caret.
      2. Detecting short-tap vs. long-press `⌘V` via `CGEventTap` (macOS automatically suspends event taps inside Secure Event Input password fields, so password entry always remains 100% native).
-     3. Sending a synthetic `⌘V` keystroke after you pick an item to paste it seamlessly into your active app.
-   - Without Accessibility permission, HoldV still works via `⌥V` or clicking the menu bar icon and places your chosen item onto the clipboard cleanly.
+     3. Sending synthetic `⌘V` keystrokes after you pick an item to paste it seamlessly into your active app (with foreground app PID & pasteboard generation guards on multi-paste sequences).
 
 ## Reporting a Vulnerability
 

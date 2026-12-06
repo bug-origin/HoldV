@@ -33,8 +33,8 @@
   - 悬停即自动预览——视频直接内置**静音循环播放**（支持暂停/开声/拖进度条）、**Word / Excel / PPT / Pages / Numbers / Keynote / 3D / 字体**实时多页多表预览（原生 `QLPreviewView`）、PDF 连续翻页、GIF 动图直播、20+ 编程语言语法高亮、Markdown 渲染、CSV/TSV 表格、JWT/时间戳解析与 ZIP 免解压目录透视。
 - **120Hz 极致流畅度**：
   - 搜索结果缓存 + `O(1)` 哈希查找 + 预计算 `Equatable` 行级精准剪枝 + 全量后台 `@concurrent` 异步解码 + 渐进式虚拟分页，上千条历史依旧丝滑跟手。
-- **100% 本地离线与隐私信任感**：
-  - 零联网、零上传、零埋点，基于 SQLite (WAL) + SHA-256 内容寻址本地持久化；默认自动跳过密码管理器及标准隐私标记（`org.nspasteboard.ConcealedType` 等）。详见 [SECURITY.md](SECURITY.md)。
+- **本地优先隐私保护与安全自动更新**：
+  - 所有剪贴板历史 100% 保存在本机（SQLite WAL + SHA-256 内容寻址，零上传、零埋点）；默认跳过密码管理器与 `org.nspasteboard.ConcealedType` 隐私标记，并对 API Key / Token / 短信验证码自动打码。支持通过 GitHub Releases 一键更新（经 SHA-256 与 Apple Developer ID 验签，可在设置中关闭自动检查）。详见 [SECURITY.md](SECURITY.md)。
 
 ---
 
@@ -64,7 +64,9 @@
 | 类 `⌘Tab` 连续切换并粘贴 | 长按 `⌘V` 呼出后保持按住 `⌘`，连按 `V` 切换，松开 `⌘` 即贴 |
 | 粘贴选中条目 | **单击** · `↩` · `⌘1`–`⌘9` |
 | 纯文本粘贴 / 粘贴文件路径 | `⌥+单击` · `⇧↩` · `⇧⌘1`–`⇧⌘9` |
-| 仅复制不自动上屏 | `⌘C` |
+| 连续粘贴多次（2–50 次） | `⌘+` / `⌘-` · 右键「连续粘贴」 |
+| 直接拖出图片 / 文件 / 文本 | 按住任意历史条目直接拖拽到其他应用 |
+| 仅复制不自动上屏 | `⌘C`（图片预览选中实况文本时直接复制选中文字） |
 | 置顶 / 取消置顶 | 点击行内图钉图标 · `⌘P` |
 | 删除条目（支持 4.5 秒内撤销） | `⌘⌫`（按 `⌘Z` 立即无损恢复） |
 | 打开链接 / 在访达中定位文件 | `⌘O` |
@@ -75,7 +77,7 @@
 ## 下载与安装
 
 ### 直接下载安装包（推荐）
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.1-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.2-arm64.dmg`**，双击打开后将 **HoldV** 拖入 **Applications（应用程序）** 文件夹即可直接运行。后续版本可直接在应用内通过 GitHub Releases 一键更新。
 
 ### 从源码构建与运行
 
@@ -102,13 +104,13 @@ open build/HoldV.app
 ./scripts/build_app.sh --install
 ```
 
-### 辅助功能拖拽授权
+### 辅助功能拖拽授权与新手引导
 
-开启「长按 `⌘V` 接替」「输入光标精准定位」和「选中自动上屏」仅需授予系统 **辅助功能** 权限：
+HoldV 依赖 macOS **辅助功能**权限实现「长按 `⌘V` 接替」「输入光标精准定位」和「选中自动上屏」：
 
-1. 点击 HoldV 底部提示条，或在 **偏好设置 → 隐私与权限** 点击 **「打开拖拽授权」**。
-2. 系统设置会自动跳转至「辅助功能」，同时正下方会飘出小巧的 HoldV 拖拽引导卡。
-3. 按住 **HoldV 图标**直接拖进上方列表即可，授权成功后自动激活并收起，无需重启。
+1. 首次打开 HoldV 会自动弹出权限引导页，点击 **「前往系统设置开启」**。
+2. 系统设置会自动跳转至「隐私与安全性 → 辅助功能」，窗口正下方自动停靠迷你 HoldV 拖放卡。
+3. 开启列表中的 **HoldV** 开关，或直接把 **HoldV 图标**拖进上方列表；授权后即刻自动生效并展示 3 步快速上手引导，无需重启。
 
 > **关于自编译未签名版本**：GitHub Releases 发布的官方包已经过 Developer ID 签名与 Apple 公证，可直接打开；若自行无证书编译并分发给他人遇到 Gatekeeper 拦截，在终端执行一次 `xattr -cr /Applications/HoldV.app` 即可。
 
@@ -116,6 +118,6 @@ open build/HoldV.app
 
 ## 隐私安全与开源协议
 
-HoldV 全程离线运行，数据仅保存在 `~/Library/Application Support/HoldV/`，详阅 [SECURITY.md](SECURITY.md)。欢迎通过 [CONTRIBUTING.md](CONTRIBUTING.md) 参与共建，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+HoldV 的所有剪贴板历史均仅保存在本机 `~/Library/Application Support/HoldV/`，绝不上传任何用户内容；可选的 GitHub Releases 版本检查仅拉取公开版本信息并可在设置中随时关闭，详阅 [SECURITY.md](SECURITY.md)。欢迎通过 [CONTRIBUTING.md](CONTRIBUTING.md) 参与共建，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 本项目基于 [MIT License](LICENSE) 开源。

@@ -18,11 +18,14 @@ struct RowViewModel: Identifiable, Equatable {
     let fileCategory: FilePreviewCategory?
     let isDataURIImage: Bool
     let isInlineSVG: Bool
+    let isSensitiveMasked: Bool
+    let sensitiveLabel: String?
 
     static func build(
         from match: SearchMatch,
         index: Int,
-        now: Date
+        now: Date,
+        maskSensitive: Bool = true
     ) -> RowViewModel {
         let item = match.item
         let time = RelativeTimeFormatter.shortString(for: item.updatedAt, now: now)
@@ -41,16 +44,32 @@ struct RowViewModel: Identifiable, Equatable {
             && item.plainText.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("data:image/")
         let isSVG = item.isInlineSVG
 
-        let displayTitle: String = switch item.kind {
-        case .image:
-            if let w = item.imageWidth, let h = item.imageHeight {
-                "图片 \(w)×\(h)"
-            } else {
-                item.title
-            }
-        default:
-            item.title
+        let sensitiveDetection: SensitiveContentDetector.Detection? = if maskSensitive && (item.kind == .text || item.kind == .code || item.kind == .richText) {
+            SensitiveContentDetector.detect(in: item.plainText)
+        } else {
+            nil
         }
+
+        let customAlias = item.customAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasAlias = (customAlias?.isEmpty == false)
+
+        let displayTitle: String = {
+            if let customAlias, !customAlias.isEmpty {
+                return customAlias
+            }
+            if let sensitiveDetection {
+                return sensitiveDetection.maskedDisplay
+            }
+            switch item.kind {
+            case .image:
+                if let w = item.imageWidth, let h = item.imageHeight {
+                    return "图片 \(w)×\(h)"
+                }
+                return item.title
+            default:
+                return item.title
+            }
+        }()
 
         let subtitle: String = {
             switch match.matchSource {
@@ -69,6 +88,19 @@ struct RowViewModel: Identifiable, Equatable {
                 return "画面：\(tags) · \(time)"
             case .standard:
                 break
+            }
+
+            if hasAlias {
+                let preview = sensitiveDetection?.maskedDisplay ?? item.title
+                let short = preview.count > 26 ? String(preview.prefix(26)) + "…" : preview
+                return "\(short) · \(time)"
+            }
+
+            if let sensitiveDetection {
+                if let app = item.sourceAppName, !app.isEmpty {
+                    return "\(sensitiveDetection.label) · 已脱敏 · \(app) · \(time)"
+                }
+                return "\(sensitiveDetection.label) · 已脱敏 · \(time)"
             }
 
             switch item.kind {
@@ -154,7 +186,9 @@ struct RowViewModel: Identifiable, Equatable {
             singleExistingFilePath: singleFilePath,
             fileCategory: fileCat,
             isDataURIImage: isDataURI,
-            isInlineSVG: isSVG
+            isInlineSVG: isSVG,
+            isSensitiveMasked: sensitiveDetection != nil,
+            sensitiveLabel: sensitiveDetection?.label
         )
     }
 }

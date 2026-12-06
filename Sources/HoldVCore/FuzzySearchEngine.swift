@@ -88,6 +88,8 @@ public enum FuzzySearchEngine {
         tokenMayMatchSemantic: [Bool]
     ) -> SearchMatch? {
         let title = item.title
+        let aliasRaw = item.customAlias
+        let aliasLower = (aliasRaw?.isEmpty == false) ? aliasRaw!.lowercased() : nil
         let bodyLower = item.plainText.lowercased()
         let appLower = (item.sourceAppName ?? "").lowercased()
         let aliases = item.kind.searchAliases
@@ -97,13 +99,15 @@ public enum FuzzySearchEngine {
         let tagsLower = (tagsRaw?.isEmpty == false) ? tagsRaw!.lowercased() : nil
         var lazySemanticTokens: [String]?
 
-        // Every whitespace-separated token must match somewhere (title, body, app name, OCR/subtitle, visual tags, or semantic alias).
+        // Every whitespace-separated token must match somewhere (alias, title, body, app name, OCR/subtitle, visual tags, or semantic alias).
         var totalScore = 0
         var highlightRanges: [Range<String.Index>] = []
         var matchSource: SearchMatchSource = .standard
 
-        // Bonus for full-phrase match
-        if let exactRange = title.range(of: fullQuery, options: [.caseInsensitive, .diacriticInsensitive]) {
+        // Bonus for full-phrase match (custom alias takes highest priority!)
+        if let aliasLower, aliasLower.contains(fullQuery) {
+            totalScore += aliasLower.hasPrefix(fullQuery) ? 380 : 280
+        } else if let exactRange = title.range(of: fullQuery, options: [.caseInsensitive, .diacriticInsensitive]) {
             totalScore += exactRange.lowerBound == title.startIndex ? 300 : 200
             highlightRanges.append(exactRange)
         } else if bodyLower.contains(fullQuery) {
@@ -118,6 +122,11 @@ public enum FuzzySearchEngine {
         }
 
         for (tokenIdx, token) in tokens.enumerated() {
+            if let aliasLower, aliasLower.contains(token) {
+                totalScore += aliasLower.hasPrefix(token) ? 160 : 125
+                continue
+            }
+
             if let tokenRange = title.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) {
                 totalScore += tokenRange.lowerBound == title.startIndex ? 120 : 85
                 highlightRanges.append(tokenRange)

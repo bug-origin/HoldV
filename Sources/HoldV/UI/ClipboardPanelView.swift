@@ -30,11 +30,18 @@ struct ClipboardPanelView: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
 
-            if !appState.isAccessibilityTrusted && appState.preferences.autoPasteOnSelect {
-                accessibilityWhisper
+            if appState.isRepeatStripVisible {
+                repeatWhisper
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let aliasTarget = appState.editingAliasItem {
+                aliasWhisper(for: aliasTarget)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .frame(width: FloatingPanelController.panelWidth)
@@ -52,6 +59,8 @@ struct ClipboardPanelView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .animation(.easeOut(duration: 0.18), value: appState.lastDeletedItem?.id)
+        .animation(.easeOut(duration: 0.16), value: appState.isRepeatStripVisible)
+        .animation(.easeOut(duration: 0.16), value: appState.editingAliasItem?.id)
         .animation(.easeOut(duration: 0.18), value: appState.isPaused)
     }
 
@@ -69,6 +78,23 @@ struct ClipboardPanelView: View {
                 focusTrigger: appState.searchFocusTrigger
             )
             .frame(height: 20)
+
+            if appState.pendingRepeatCount > 1,
+               appState.selectedMatch.map({ appState.canRepeatPaste($0.item) }) ?? true {
+                Button {
+                    appState.isRepeatStripVisible.toggle()
+                } label: {
+                    Text("×\(appState.pendingRepeatCount)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("连续粘贴 \(appState.pendingRepeatCount) 次（⌘+/⌘- 调整，Esc 重置）")
+                .transition(.opacity)
+            }
 
             if !appState.searchQuery.isEmpty {
                 Button {
@@ -93,6 +119,15 @@ struct ClipboardPanelView: View {
 
                 Divider()
 
+                Button("使用引导…") {
+                    appState.openQuickGuide()
+                }
+                Button(
+                    appState.updateService.availableRelease.map { "发现新版本 v\($0.version.normalizedString)…" }
+                        ?? "检查更新…"
+                ) {
+                    appState.openUpdateChecker()
+                }
                 Button("偏好设置…") {
                     appState.onDismissPanel?(false)
                     appState.onOpenSettings?()
@@ -150,12 +185,37 @@ struct ClipboardPanelView: View {
                             MistyClipboardRow(
                                 vm: vm,
                                 isSelected: activeID == vm.id,
+                                canRepeatPaste: appState.canRepeatPaste(vm.item),
                                 blobs: appState.repository.blobs,
                                 onHoverActive: {
                                     appState.selectByHover(vm.id)
                                 },
                                 onCommit: { mode in
                                     appState.commit(item: vm.item, mode: mode)
+                                },
+                                onDragBegan: {
+                                    appState.handleRowDragBegan()
+                                },
+                                onDragFinished: { succeeded in
+                                    appState.handleRowDragFinished(item: vm.item, succeeded: succeeded)
+                                },
+                                onRepeatCommit: { count in
+                                    appState.commit(item: vm.item, mode: .original, repeatCount: count)
+                                },
+                                onOpenCustomRepeat: {
+                                    appState.openRepeatStrip(for: vm.item)
+                                },
+                                onTransformPaste: { text, label in
+                                    appState.pasteCustomText(text, label: label)
+                                },
+                                onCompressImagePaste: {
+                                    appState.commitCompressedImage(vm.item)
+                                },
+                                onSaveImageToDesktop: {
+                                    appState.saveImageToDesktop(vm.item)
+                                },
+                                onEditAlias: {
+                                    appState.beginEditingAlias(for: vm.item)
                                 },
                                 onTogglePin: {
                                     appState.togglePin(vm.item)
@@ -226,7 +286,10 @@ struct ClipboardPanelView: View {
 
     private func undoWhisper(for item: ClipboardItem) -> some View {
         HStack(spacing: 6) {
-            Text("已删除「\(item.title)」")
+            Text(SensitiveContentDetector.safeUndoDescription(
+                for: item,
+                maskSensitive: appState.preferences.maskSensitiveTokens
+            ))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -243,28 +306,103 @@ struct ClipboardPanelView: View {
         .background(Color.primary.opacity(0.06), in: Capsule())
     }
 
-    private var accessibilityWhisper: some View {
-        Button {
-            appState.beginAccessibilityOnboarding()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Text("开启辅助功能：解锁长按 ⌘V 与自动上屏")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+    private var repeatWhisper: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "repeat")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text("连续粘贴")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 3) {
+                Button {
+                    appState.adjustRepeatCount(delta: -1)
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .frame(width: 18, height: 18)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.pendingRepeatCount <= 1)
+
+                Text("\(appState.pendingRepeatCount) 次")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 32)
+
+                Button {
+                    appState.adjustRepeatCount(delta: 1)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .frame(width: 18, height: 18)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.pendingRepeatCount >= 50)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(Color.primary.opacity(0.055), in: Capsule())
-            .contentShape(Capsule())
+
+            Spacer(minLength: 2)
+
+            Button("粘贴") {
+                appState.commitSelection(mode: .original)
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.accentColor, in: Capsule())
+            .buttonStyle(.plain)
+
+            Button {
+                appState.dismissRepeatStrip(resetCount: true)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.75))
+                    .frame(width: 16, height: 16)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Color.primary.opacity(0.065), in: Capsule())
+    }
+
+    private func aliasWhisper(for item: ClipboardItem) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "tag")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+
+            PanelSearchTextField(
+                text: $appState.aliasDraftText,
+                placeholder: "输入别名（回车保存，留空清除）",
+                focusTrigger: item.id.hashValue
+            )
+            .frame(height: 18)
+
+            Button("保存") {
+                appState.saveEditingAlias()
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .buttonStyle(.plain)
+
+            Button {
+                appState.cancelEditingAlias()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(Color.primary.opacity(0.065), in: Capsule())
     }
 }
 
@@ -273,66 +411,98 @@ struct ClipboardPanelView: View {
 private struct MistyClipboardRow: View, Equatable {
     let vm: RowViewModel
     let isSelected: Bool
+    let canRepeatPaste: Bool
     let blobs: BlobStorage
     let onHoverActive: () -> Void
     let onCommit: (PasteMode) -> Void
+    let onDragBegan: () -> Void
+    let onDragFinished: (Bool) -> Void
+    let onRepeatCommit: (Int) -> Void
+    let onOpenCustomRepeat: () -> Void
+    let onTransformPaste: (String, String) -> Void
+    let onCompressImagePaste: () -> Void
+    let onSaveImageToDesktop: () -> Void
+    let onEditAlias: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
     let onCopyOCRText: (() -> Void)?
 
+    @State private var isPressed = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: MistyClipboardRow, rhs: MistyClipboardRow) -> Bool {
-        lhs.vm == rhs.vm && lhs.isSelected == rhs.isSelected
+        lhs.vm == rhs.vm
+            && lhs.isSelected == rhs.isSelected
+            && lhs.canRepeatPaste == rhs.canRepeatPaste
     }
 
     private var item: ClipboardItem { vm.item }
 
+    private var mistOpacity: Double {
+        if isPressed {
+            return colorScheme == .dark ? 0.18 : 0.62
+        } else if isSelected {
+            return colorScheme == .dark ? 0.12 : 0.48
+        }
+        return 0.0
+    }
+
     var body: some View {
-        Button {
-            let isOption = NSEvent.modifierFlags.contains(.option)
-            onCommit(isOption ? .plainText : .original)
-        } label: {
-            HStack(spacing: 10) {
-                leadingVisual
+        HStack(spacing: 10) {
+            leadingVisual
 
-                VStack(alignment: .leading, spacing: 2) {
-                    rowTitle
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 2) {
+                rowTitle
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                    Text(vm.subtitle)
-                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(isSelected ? 0.88 : 0.62))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(vm.subtitle)
+                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(isSelected ? 0.88 : 0.62))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Fixed trailing reserve eliminates any horizontal layout shift on hover
-                HStack(spacing: 4) {
-                    Color.clear.frame(width: 20, height: 20)
+            // Fixed trailing reserve eliminates any horizontal layout shift on hover
+            HStack(spacing: 4) {
+                Color.clear.frame(width: 20, height: 20)
 
-                    if let quickSlot = vm.quickSlot {
-                        Text("⌘\(quickSlot)")
-                            .font(.system(size: 10, weight: .regular, design: .monospaced))
-                            .foregroundStyle(.secondary.opacity(isSelected ? 0.82 : 0.42))
-                            .frame(width: 20, alignment: .trailing)
-                    }
+                if let quickSlot = vm.quickSlot {
+                    Text("⌘\(quickSlot)")
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.secondary.opacity(isSelected ? 0.82 : 0.42))
+                        .frame(width: 20, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 46)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(
-            MistyRowPressButtonStyle(
-                isSelected: isSelected,
-                colorScheme: colorScheme,
-                reduceMotion: reduceMotion
+        .padding(.horizontal, 10)
+        .frame(height: 46)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(mistOpacity))
+                .animation(.easeOut(duration: 0.065), value: isSelected)
+                .animation(.easeOut(duration: 0.07), value: isPressed)
+        }
+        .scaleEffect(!reduceMotion && isPressed ? 0.982 : 1.0)
+        .animation(.easeOut(duration: 0.09), value: isPressed)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RowClickAndDragOverlay(
+                item: item,
+                displayTitle: vm.displayTitle,
+                blobs: blobs,
+                onPressedChanged: { pressed in
+                    isPressed = pressed
+                },
+                onClick: { isOption in
+                    onCommit(isOption ? .plainText : .original)
+                },
+                onDragBegan: onDragBegan,
+                onDragFinished: onDragFinished
             )
-        )
+        }
         .overlay(alignment: .trailing) {
             Button {
                 onTogglePin()
@@ -358,13 +528,44 @@ private struct MistyClipboardRow: View, Equatable {
         }
         .contextMenu {
             Button("立即粘贴") { onCommit(.original) }
+
+            if canRepeatPaste {
+                Menu("连续粘贴") {
+                    Button("粘贴 2 次") { onRepeatCommit(2) }
+                    Button("粘贴 3 次") { onRepeatCommit(3) }
+                    Button("粘贴 5 次") { onRepeatCommit(5) }
+                    Button("粘贴 10 次") { onRepeatCommit(10) }
+                    Divider()
+                    Button("自定义次数…") { onOpenCustomRepeat() }
+                }
+            }
+
             Button(item.kind == .file ? "粘贴文件路径" : "纯文本粘贴 (⇧↩)") { onCommit(.plainText) }
             Button("仅复制到剪贴板") { onCommit(.copyOnly) }
+
+            let transforms = TextTransformer.availableActions(for: item)
+            if !transforms.isEmpty {
+                Menu("变换并粘贴") {
+                    ForEach(transforms) { action in
+                        Button(action.title) {
+                            onTransformPaste(action.result, action.title)
+                        }
+                    }
+                }
+            }
+
+            if item.kind == .image || vm.fileCategory == .image {
+                Button("压缩并粘贴 (JPG)") { onCompressImagePaste() }
+                Button("保存图片到桌面") { onSaveImageToDesktop() }
+            }
+
             if let onCopyOCRText {
                 Button("粘贴识别出的文字 (OCR)") { onCopyOCRText() }
             }
+
             Divider()
             Button(item.isPinned ? "取消置顶" : "置顶常用") { onTogglePin() }
+            Button((item.customAlias?.isEmpty == false) ? "修改别名…" : "设置别名…") { onEditAlias() }
             Button("删除", role: .destructive) { onDelete() }
         }
     }
@@ -571,32 +772,5 @@ private struct FileRowThumbnailView: View {
             }
             thumbnail = await FilePreviewService.shared.loadListThumbnail(forPath: path)
         }
-    }
-}
-
-/// Tactile pointer-down compression + 65ms velvet mist fade (1:1 tracking with zero wobble).
-private struct MistyRowPressButtonStyle: ButtonStyle {
-    let isSelected: Bool
-    let colorScheme: ColorScheme
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        let mistOpacity: Double = if configuration.isPressed {
-            colorScheme == .dark ? 0.18 : 0.62
-        } else if isSelected {
-            colorScheme == .dark ? 0.12 : 0.48
-        } else {
-            0.0
-        }
-
-        configuration.label
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(mistOpacity))
-                    .animation(.easeOut(duration: 0.065), value: isSelected)
-                    .animation(.easeOut(duration: 0.07), value: configuration.isPressed)
-            }
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.982 : 1.0)
-            .animation(.easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }

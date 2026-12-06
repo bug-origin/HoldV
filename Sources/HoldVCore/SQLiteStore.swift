@@ -77,11 +77,14 @@ public final class SQLiteStore {
             last_used_at REAL,
             ocr_text TEXT,
             visual_tags TEXT,
-            content_indexed_at REAL
+            content_indexed_at REAL,
+            content_index_version INTEGER NOT NULL DEFAULT 0,
+            custom_alias TEXT,
+            detected_qr_payload TEXT
         );
         """)
 
-        // Seamless lossless schema migration for existing v1.0 / v1.1 databases
+        // Seamless lossless schema migration for existing databases
         let columns = try existingColumns(in: "clipboard_items")
         if !columns.contains("ocr_text") {
             try execute("ALTER TABLE clipboard_items ADD COLUMN ocr_text TEXT;")
@@ -91,6 +94,18 @@ public final class SQLiteStore {
         }
         if !columns.contains("content_indexed_at") {
             try execute("ALTER TABLE clipboard_items ADD COLUMN content_indexed_at REAL;")
+        }
+        if !columns.contains("content_index_version") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN content_index_version INTEGER NOT NULL DEFAULT 0;")
+            // Legacy databases that already indexed items before v2 are stamped as version 1 so
+            // images and videos receive a single automatic QR backfill without rescanning docs.
+            try execute("UPDATE clipboard_items SET content_index_version = 1 WHERE content_indexed_at IS NOT NULL;")
+        }
+        if !columns.contains("custom_alias") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN custom_alias TEXT;")
+        }
+        if !columns.contains("detected_qr_payload") {
+            try execute("ALTER TABLE clipboard_items ADD COLUMN detected_qr_payload TEXT;")
         }
 
         try execute("""
@@ -133,7 +148,10 @@ public final class SQLiteStore {
                 lastUsedAt: existing.lastUsedAt,
                 ocrText: item.ocrText ?? existing.ocrText,
                 visualTags: item.visualTags ?? existing.visualTags,
-                contentIndexedAt: item.contentIndexedAt ?? existing.contentIndexedAt
+                contentIndexedAt: item.contentIndexedAt ?? existing.contentIndexedAt,
+                contentIndexVersion: max(item.contentIndexVersion, existing.contentIndexVersion),
+                customAlias: item.customAlias ?? existing.customAlias,
+                detectedQRPayload: item.detectedQRPayload ?? existing.detectedQRPayload
             )
             try updateRow(updated)
             return updated
@@ -193,29 +211,45 @@ public final class SQLiteStore {
         return decodeItem(from: stmt)
     }
 
-    /// Persists background-extracted OCR text, visual tags, and indexing timestamp without altering `updated_at`.
+    /// Persists background-extracted OCR text, visual tags, QR payload, indexing timestamp, and schema version without altering `updated_at`.
     public func updateContentIndex(
         id: UUID,
         ocrText: String?,
         visualTags: String?,
-        indexedAt: Date = Date()
+        qrPayload: String? = nil,
+        indexedAt: Date = Date(),
+        indexVersion: Int = ClipboardItem.currentContentIndexVersion
     ) throws {
         let stmt = try prepare("""
         UPDATE clipboard_items
-        SET ocr_text = ?, visual_tags = ?, content_indexed_at = ?
+        SET ocr_text = ?, visual_tags = ?, detected_qr_payload = ?, content_indexed_at = ?, content_index_version = ?
         WHERE id = ?;
         """)
         defer { sqlite3_finalize(stmt) }
         bindOptionalText(stmt, index: 1, value: ocrText)
         bindOptionalText(stmt, index: 2, value: visualTags)
-        sqlite3_bind_double(stmt, 3, indexedAt.timeIntervalSince1970)
-        bindText(stmt, index: 4, value: id.uuidString)
+        bindOptionalText(stmt, index: 3, value: qrPayload)
+        sqlite3_bind_double(stmt, 4, indexedAt.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 5, Int32(indexVersion))
+        bindText(stmt, index: 6, value: id.uuidString)
         try stepDone(stmt)
+    }
+
+    /// Updates or clears the user's custom alias on a clipboard item.
+    public func updateAlias(id: UUID, alias: String?) throws -> ClipboardItem? {
+        let cleaned = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (cleaned?.isEmpty == false) ? cleaned : nil
+        let stmt = try prepare("UPDATE clipboard_items SET custom_alias = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindOptionalText(stmt, index: 1, value: normalized)
+        bindText(stmt, index: 2, value: id.uuidString)
+        try stepDone(stmt)
+        return try fetchByID(id)
     }
 
     /// Clears all indexed content metadata so a fresh re-index can run cleanly if requested.
     public func clearAllContentIndexes() throws {
-        try execute("UPDATE clipboard_items SET ocr_text = NULL, visual_tags = NULL, content_indexed_at = NULL;")
+        try execute("UPDATE clipboard_items SET ocr_text = NULL, visual_tags = NULL, detected_qr_payload = NULL, content_indexed_at = NULL, content_index_version = 0;")
     }
 
     public func togglePin(id: UUID) throws -> ClipboardItem? {
@@ -345,7 +379,7 @@ public final class SQLiteStore {
     image_width, image_height, byte_size, file_paths_json,
     source_app_bundle_id, source_app_name,
     is_pinned, use_count, created_at, updated_at, last_used_at,
-    ocr_text, visual_tags, content_indexed_at
+    ocr_text, visual_tags, content_indexed_at, content_index_version, custom_alias, detected_qr_payload
     """
 
     private func existingColumns(in table: String) throws -> Set<String> {
@@ -377,8 +411,8 @@ public final class SQLiteStore {
             image_width, image_height, byte_size, file_paths_json,
             source_app_bundle_id, source_app_name,
             is_pinned, use_count, created_at, updated_at, last_used_at,
-            ocr_text, visual_tags, content_indexed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ocr_text, visual_tags, content_indexed_at, content_index_version, custom_alias, detected_qr_payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """)
         defer { sqlite3_finalize(stmt) }
 
@@ -413,6 +447,9 @@ public final class SQLiteStore {
         } else {
             sqlite3_bind_null(stmt, 23)
         }
+        sqlite3_bind_int(stmt, 24, Int32(item.contentIndexVersion))
+        bindOptionalText(stmt, index: 25, value: item.customAlias)
+        bindOptionalText(stmt, index: 26, value: item.detectedQRPayload)
 
         try stepDone(stmt)
     }
@@ -425,7 +462,7 @@ public final class SQLiteStore {
             image_width = ?, image_height = ?, byte_size = ?, file_paths_json = ?,
             source_app_bundle_id = ?, source_app_name = ?,
             is_pinned = ?, use_count = ?, updated_at = ?, last_used_at = ?,
-            ocr_text = ?, visual_tags = ?, content_indexed_at = ?
+            ocr_text = ?, visual_tags = ?, content_indexed_at = ?, content_index_version = ?, custom_alias = ?, detected_qr_payload = ?
         WHERE id = ?;
         """)
         defer { sqlite3_finalize(stmt) }
@@ -458,7 +495,10 @@ public final class SQLiteStore {
         } else {
             sqlite3_bind_null(stmt, 20)
         }
-        bindText(stmt, index: 21, value: item.id.uuidString)
+        sqlite3_bind_int(stmt, 21, Int32(item.contentIndexVersion))
+        bindOptionalText(stmt, index: 22, value: item.customAlias)
+        bindOptionalText(stmt, index: 23, value: item.detectedQRPayload)
+        bindText(stmt, index: 24, value: item.id.uuidString)
 
         try stepDone(stmt)
     }
@@ -496,6 +536,9 @@ public final class SQLiteStore {
         let contentIndexedAt: Date? = sqlite3_column_type(stmt, 22) == SQLITE_NULL
             ? nil
             : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 22))
+        let contentIndexVersion = Int(sqlite3_column_int(stmt, 23))
+        let customAlias = columnText(stmt, index: 24)
+        let detectedQRPayload = columnText(stmt, index: 25)
 
         return ClipboardItem(
             id: id,
@@ -520,7 +563,10 @@ public final class SQLiteStore {
             lastUsedAt: lastUsedAt,
             ocrText: ocrText,
             visualTags: visualTags,
-            contentIndexedAt: contentIndexedAt
+            contentIndexedAt: contentIndexedAt,
+            contentIndexVersion: contentIndexVersion,
+            customAlias: customAlias,
+            detectedQRPayload: detectedQRPayload
         )
     }
 

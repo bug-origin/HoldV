@@ -25,9 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelController: FloatingPanelController?
     private var menuBarController: MenuBarController?
     private var settingsController: SettingsWindowController?
+    private var updateWindowController: UpdateWindowController?
     private let accessibilityGuide = AccessibilityGuideController()
     private let toastHUD = ToastHUDController()
     private var accessibilityObserver: NSObjectProtocol?
+    private var hasStartedCoreServices = false
+    private var hasScheduledAutoUpdateCheck = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
@@ -44,9 +47,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let settings = SettingsWindowController(appState: state)
             self.settingsController = settings
 
+            let updateWindow = UpdateWindowController(updateService: state.updateService)
+            self.updateWindowController = updateWindow
+
             let menuBar = MenuBarController(
                 appState: state,
-                onToggleAtRect: { [weak panel] rect in panel?.toggle(anchoredTo: rect) },
+                onToggleAtRect: { [weak self, weak panel] rect in
+                    guard AccessibilityService.isTrusted else {
+                        self?.presentAccessibilitySetup()
+                        return
+                    }
+                    panel?.toggle(anchoredTo: rect)
+                },
+                onShowQuickGuide: { [weak self] in
+                    self?.presentQuickGuide(isRevisit: true)
+                },
+                onCheckForUpdates: { [weak state] in
+                    state?.openUpdateChecker()
+                },
                 onOpenSettings: { [weak settings] in settings?.show() }
             )
             self.menuBarController = menuBar
@@ -86,56 +104,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.onOpenSettings = { [weak settings] in
                 settings?.show()
             }
-            state.onPresentAccessibilityGuide = { [weak self, weak state] in
-                self?.accessibilityGuide.present {
-                    state?.handleAccessibilityGranted()
-                }
+            state.onOpenUpdateWindow = { [weak updateWindow] in
+                updateWindow?.show()
+            }
+            state.onPresentAccessibilityGuide = { [weak self] in
+                self?.presentAccessibilitySetup()
+            }
+            state.onPresentQuickGuide = { [weak self] in
+                self?.presentQuickGuide(isRevisit: true)
+            }
+            state.onAccessibilityRevoked = { [weak self] in
+                self?.suspendCoreServicesAndRequireAccessibility()
             }
             state.onShowToast = { [weak self] message, symbol in
                 self?.toastHUD.show(message: message, symbol: symbol)
             }
 
-            // Start monitoring and activate Cmd+V takeover if authorized
-            pasteMonitor.start()
-            let cmdVActive = cmdV.syncWithEnvironment()
-            state.isCommandVInterceptorActive = cmdVActive
-
-            // Quietly backfill Vision OCR / Scene / Video / Document content indexes after launch settles
-            Task { @MainActor [weak state] in
-                try? await Task.sleep(for: .milliseconds(1200))
-                state?.startBackgroundContentBackfill()
-            }
-
-            // Listen system-wide for Accessibility permission changes so toggling HoldV in System Settings
-            // activates Cmd+V takeover & auto-paste immediately without restarting.
+            // Listen system-wide for Accessibility permission changes so granting activates HoldV instantly
+            // and revoking cleanly suspends core services without leaving a broken half-working state.
             accessibilityObserver = DistributedNotificationCenter.default().addObserver(
                 forName: NSNotification.Name("com.apple.accessibility.api"),
                 object: nil,
                 queue: .main
-            ) { [weak state] _ in
+            ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        state?.refreshAccessibilityStatus()
+                        self?.syncAccessibilityLifecycle()
                     }
                 }
             }
 
-            let readyMsg: String
-            if cmdVActive {
-                switch state.preferences.commandVMode {
-                case .longPress:
-                    readyMsg = "HoldV 已就绪 · 短按 ⌘V 秒贴，长按 ⌘V 呼出历史"
-                case .alwaysOpen:
-                    readyMsg = "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板"
-                case .disabled:
-                    readyMsg = "HoldV 已就绪 · 点击菜单栏图标即可打开历史"
+            if AccessibilityService.isTrusted {
+                let completedBefore = state.preferencesStore.hasCompletedOnboarding
+                activateCoreServicesIfTrusted(showReadyToast: completedBefore)
+                if !completedBefore {
+                    presentQuickGuide(isRevisit: false)
                 }
+                logger.info("HoldV launched cleanly (trusted=true, onboarded=\(completedBefore))")
             } else {
-                readyMsg = "HoldV 已就绪 · 点击菜单栏图标打开（开启辅助功能可长按 ⌘V）"
+                // No degraded fallback mode: guide the user straight through required Accessibility setup.
+                state.isAccessibilityTrusted = false
+                state.isCommandVInterceptorActive = false
+                menuBar.updateIcon(pulsing: false)
+                presentAccessibilitySetup()
+                logger.info("HoldV awaiting required Accessibility permission")
             }
-
-            toastHUD.show(message: readyMsg, symbol: "doc.on.clipboard")
-            logger.info("HoldV launched cleanly (cmdVActive=\(cmdVActive))")
         } catch {
             logger.fault("Fatal startup failure: \(error.localizedDescription, privacy: .public)")
             let alert = NSAlert()
@@ -151,10 +164,132 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let accessibilityObserver {
             DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
         }
-        accessibilityGuide.dismiss()
+        accessibilityGuide.dismissAll()
         appState?.stopBackgroundServices()
         commandVInterceptor?.stop()
         monitor?.stop()
         try? appState?.repository.collectGarbage()
+    }
+
+    // MARK: - Required Accessibility Lifecycle Gate
+
+    private func syncAccessibilityLifecycle() {
+        let trusted = AccessibilityService.isTrusted
+        if trusted {
+            if !hasStartedCoreServices {
+                let alreadyOnboarded = appState?.preferencesStore.hasCompletedOnboarding ?? true
+                activateCoreServicesIfTrusted(showReadyToast: alreadyOnboarded)
+            } else {
+                appState?.refreshAccessibilityStatus()
+                menuBarController?.updateIcon(pulsing: false)
+            }
+        } else {
+            if hasStartedCoreServices {
+                suspendCoreServicesAndRequireAccessibility()
+            } else {
+                appState?.isAccessibilityTrusted = false
+                appState?.isCommandVInterceptorActive = false
+                menuBarController?.updateIcon(pulsing: false)
+            }
+        }
+    }
+
+    private func activateCoreServicesIfTrusted(showReadyToast: Bool) {
+        guard AccessibilityService.isTrusted, let state = appState else { return }
+
+        state.isAccessibilityTrusted = true
+        if !hasStartedCoreServices {
+            hasStartedCoreServices = true
+            monitor?.start()
+            let cmdVActive = commandVInterceptor?.syncWithEnvironment() ?? false
+            state.isCommandVInterceptorActive = cmdVActive
+            menuBarController?.updateIcon(pulsing: false)
+
+            // Quietly backfill Vision OCR / Scene / Video / Document content indexes after launch settles
+            Task { @MainActor [weak state] in
+                try? await Task.sleep(for: .milliseconds(1000))
+                state?.startBackgroundContentBackfill()
+            }
+
+            // Quietly check GitHub Releases once per 24h after startup settles (never interrupts typing)
+            if !hasScheduledAutoUpdateCheck {
+                hasScheduledAutoUpdateCheck = true
+                Task { @MainActor [weak self, weak state] in
+                    try? await Task.sleep(for: .seconds(8))
+                    guard let self, let state else { return }
+                    state.updateService.checkAutomaticallyIfNeeded(enabled: state.preferences.autoCheckForUpdates) { [weak self] release in
+                        self?.toastHUD.show(
+                            message: "发现新版本 v\(release.version.normalizedString) · 可在菜单栏或设置中更新",
+                            symbol: "arrow.down.circle.fill"
+                        )
+                    }
+                }
+            }
+        } else {
+            let cmdVActive = commandVInterceptor?.syncWithEnvironment() ?? false
+            state.isCommandVInterceptorActive = cmdVActive
+            menuBarController?.updateIcon(pulsing: false)
+        }
+
+        if showReadyToast {
+            showReadyToastForCurrentMode(state: state)
+        }
+    }
+
+    private func suspendCoreServicesAndRequireAccessibility() {
+        hasStartedCoreServices = false
+        commandVInterceptor?.stop()
+        monitor?.stop()
+        appState?.stopBackgroundServices()
+        panelController?.dismiss(immediately: true)
+        appState?.isAccessibilityTrusted = false
+        appState?.isCommandVInterceptorActive = false
+        menuBarController?.updateIcon(pulsing: false)
+        presentAccessibilitySetup()
+    }
+
+    private func presentAccessibilitySetup() {
+        guard let state = appState else { return }
+        panelController?.dismiss(immediately: true)
+
+        accessibilityGuide.presentAccessibilityRequired(
+            preferencesStore: state.preferencesStore,
+            onAuthorized: { [weak self, weak state] in
+                guard let self, let state else { return }
+                let alreadyOnboarded = state.preferencesStore.hasCompletedOnboarding
+                self.activateCoreServicesIfTrusted(showReadyToast: alreadyOnboarded)
+            },
+            onCompleteOnboarding: { [weak self, weak state] in
+                guard let self, let state else { return }
+                self.showReadyToastForCurrentMode(state: state)
+            }
+        )
+    }
+
+    private func presentQuickGuide(isRevisit: Bool) {
+        guard let state = appState else { return }
+        panelController?.dismiss(immediately: true)
+
+        accessibilityGuide.presentQuickGuide(
+            preferencesStore: state.preferencesStore,
+            isRevisit: isRevisit,
+            onComplete: { [weak self, weak state] in
+                guard let self, let state, !isRevisit else { return }
+                self.showReadyToastForCurrentMode(state: state)
+            }
+        )
+    }
+
+    private func showReadyToastForCurrentMode(state: AppState) {
+        let readyMsg: String
+        switch state.preferences.commandVMode {
+        case .longPress:
+            readyMsg = "HoldV 已就绪 · 短按 ⌘V 秒贴，长按 ⌘V 呼出历史"
+        case .alwaysOpen:
+            readyMsg = "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板"
+        case .disabled:
+            readyMsg = "HoldV 已就绪 · 点击菜单栏图标即可打开历史"
+        }
+        toastHUD.show(message: readyMsg, symbol: "doc.on.clipboard")
     }
 }

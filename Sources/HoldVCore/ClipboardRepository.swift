@@ -7,6 +7,10 @@ public final class ClipboardRepository {
     public let blobs: BlobStorage
     public let baseDirectoryURL: URL
 
+    /// Blob keys belonging to recently deleted items inside their active Undo window,
+    /// shielded from intermediate GC passes triggered by newly copied items.
+    private var protectedUndoBlobKeys: [UUID: Set<String>] = [:]
+
     public init(baseDirectoryURL: URL) throws {
         self.baseDirectoryURL = baseDirectoryURL
         try FileManager.default.createDirectory(at: baseDirectoryURL, withIntermediateDirectories: true)
@@ -140,26 +144,56 @@ public final class ClipboardRepository {
         id: UUID,
         ocrText: String?,
         visualTags: String?,
-        indexedAt: Date = Date()
+        qrPayload: String? = nil,
+        indexedAt: Date = Date(),
+        indexVersion: Int = ClipboardItem.currentContentIndexVersion
     ) throws {
-        try store.updateContentIndex(id: id, ocrText: ocrText, visualTags: visualTags, indexedAt: indexedAt)
+        try store.updateContentIndex(
+            id: id,
+            ocrText: ocrText,
+            visualTags: visualTags,
+            qrPayload: qrPayload,
+            indexedAt: indexedAt,
+            indexVersion: indexVersion
+        )
+    }
+
+    public func updateAlias(id: UUID, alias: String?) throws -> ClipboardItem? {
+        try store.updateAlias(id: id, alias: alias)
     }
 
     public func clearAllContentIndexes() throws {
         try store.clearAllContentIndexes()
     }
 
-    /// Deletes the item from SQLite while keeping its blob files intact until GC,
-    /// so instant Undo (`restore`) brings back images and rich text losslessly!
+    /// Deletes the item from SQLite while shielding its blob files from intermediate GC
+    /// until `restore(_:)` or `releaseProtectedUndoBlobs(for:)` is called,
+    /// so instant Undo brings back images and rich text losslessly even if new items are copied meanwhile.
     public func delete(id: UUID) throws -> ClipboardItem? {
-        try store.delete(id: id)
+        guard let deleted = try store.delete(id: id) else { return nil }
+        let keys = Set(deleted.allBlobKeys)
+        if !keys.isEmpty {
+            protectedUndoBlobKeys[deleted.id] = keys
+        }
+        return deleted
     }
 
     public func restore(_ item: ClipboardItem) throws {
         try store.restore(item)
+        protectedUndoBlobKeys.removeValue(forKey: item.id)
+    }
+
+    /// Releases GC protection for a deleted item's blobs once its Undo window expires or is superseded.
+    public func releaseProtectedUndoBlobs(for id: UUID? = nil) {
+        if let id {
+            protectedUndoBlobKeys.removeValue(forKey: id)
+        } else {
+            protectedUndoBlobKeys.removeAll()
+        }
     }
 
     public func clearUnpinned() throws {
+        protectedUndoBlobKeys.removeAll()
         try store.clearUnpinned()
         try collectGarbage()
     }
@@ -175,8 +209,11 @@ public final class ClipboardRepository {
     }
 
     public func collectGarbage() throws {
-        let activeKeys = try store.activeBlobKeys()
-        blobs.collectGarbage(keeping: activeKeys)
+        var keepKeys = try store.activeBlobKeys()
+        for keys in protectedUndoBlobKeys.values {
+            keepKeys.formUnion(keys)
+        }
+        blobs.collectGarbage(keeping: keepKeys)
     }
 
     public func stats() throws -> StorageStats {

@@ -7,10 +7,28 @@ import ServiceManagement
 final class PreferencesStore {
     private let defaults: UserDefaults
     private let storageKey = "com.holdv.preferences.v1"
+    private let onboardingKey = "com.holdv.hasCompletedOnboarding.v1"
+    private let lastUpdateCheckKey = "com.holdv.lastUpdateCheckAt.v1"
+    private let skippedUpdateVersionKey = "com.holdv.skippedUpdateVersion.v1"
     private let logger = Logger(subsystem: "com.holdv.app", category: "Preferences")
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    var hasCompletedOnboarding: Bool {
+        get { defaults.bool(forKey: onboardingKey) }
+        set { defaults.set(newValue, forKey: onboardingKey) }
+    }
+
+    var lastUpdateCheckAt: Date? {
+        get { defaults.object(forKey: lastUpdateCheckKey) as? Date }
+        set { defaults.set(newValue, forKey: lastUpdateCheckKey) }
+    }
+
+    var skippedUpdateVersion: String? {
+        get { defaults.string(forKey: skippedUpdateVersionKey) }
+        set { defaults.set(newValue, forKey: skippedUpdateVersionKey) }
     }
 
     func load() -> AppPreferences {
@@ -72,6 +90,10 @@ enum AccessibilityService {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    static func revealAppInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 }
 
