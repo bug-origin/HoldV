@@ -26,7 +26,7 @@ Requires macOS 14.0 (Sonoma) or newer on Apple Silicon.
 
 ### Direct Download
 
-Download the signed and notarized **`HoldV-1.1.2-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
+Download the signed and notarized **`HoldV-1.1.3-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
 
 ### First-Time Setup
 

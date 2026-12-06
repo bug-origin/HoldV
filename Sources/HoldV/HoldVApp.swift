@@ -205,6 +205,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.isCommandVInterceptorActive = cmdVActive
             menuBarController?.updateIcon(pulsing: false)
 
+            // Pre-warm both floating panels & top-page thumbnails silently so the very first Hold ⌘V has zero jank
+            Task { @MainActor [weak panelController] in
+                try? await Task.sleep(for: .milliseconds(300))
+                panelController?.prewarm()
+            }
+
             // Quietly backfill Vision OCR / Scene / Video / Document content indexes after launch settles
             Task { @MainActor [weak state] in
                 try? await Task.sleep(for: .milliseconds(1000))

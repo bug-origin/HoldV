@@ -12,7 +12,17 @@ final class MistyGlassContainerView: NSView {
     private let shadowLayer = CALayer()
     private let effectView = NSVisualEffectView()
     private let hostingView: NSView
-    private var lastRenderedSize: CGSize = .zero
+    private var lastShadowSize: CGSize = .zero
+    private var lastExactMaskSize: CGSize = .zero
+    private var isUsingNineSliceMask: Bool = false
+    private var isAnimatingExit: Bool = false
+
+    private struct MaskCacheKey: Hashable {
+        let halo: Int
+        let radius: Int
+        let blur: Int
+    }
+    private static var maskCache: [MaskCacheKey: NSImage] = [:]
 
     init<Content: View>(
         rootView: Content,
@@ -58,16 +68,40 @@ final class MistyGlassContainerView: NSView {
         super.layout()
         guard bounds.width > haloInset * 2, bounds.height > haloInset * 2 else { return }
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         effectView.frame = bounds
         let contentRect = bounds.insetBy(dx: haloInset, dy: haloInset)
         hostingView.frame = contentRect
 
-        updateAmbientShadow(contentRect: contentRect)
-
-        if bounds.size != lastRenderedSize {
-            lastRenderedSize = bounds.size
-            effectView.maskImage = makeFeatheredMask(size: bounds.size, contentRect: contentRect)
+        if bounds.size != lastShadowSize {
+            lastShadowSize = bounds.size
+            updateAmbientShadow(contentRect: contentRect)
         }
+
+        // Use cached 9-slice mask for all panels large enough to hold the caps (0ms resize cost!);
+        // fall back to exact-size mask only for tiny full-capsule pills like ToastHUD.
+        let minNineSliceSide = Self.nineSliceCap(haloInset: haloInset, cornerRadius: cornerRadius, featherBlur: featherBlur) * 2 + 6
+        if bounds.width >= minNineSliceSide && bounds.height >= minNineSliceSide {
+            if !isUsingNineSliceMask {
+                isUsingNineSliceMask = true
+                effectView.maskImage = Self.cachedNineSliceMask(
+                    haloInset: haloInset,
+                    cornerRadius: cornerRadius,
+                    featherBlur: featherBlur
+                )
+            }
+        } else if bounds.size != lastExactMaskSize || isUsingNineSliceMask {
+            isUsingNineSliceMask = false
+            lastExactMaskSize = bounds.size
+            effectView.maskImage = Self.renderFeatheredMask(
+                size: bounds.size,
+                contentRect: contentRect,
+                cornerRadius: cornerRadius,
+                featherBlur: featherBlur
+            )
+        }
+        CATransaction.commit()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -91,13 +125,61 @@ final class MistyGlassContainerView: NSView {
         )
     }
 
-    /// Creates a Retina alpha mask with solid core and silky Gaussian-softened perimeter so the
-    /// frosted glass dissolves gently into the desktop with no hard edge line.
-    private func makeFeatheredMask(size: CGSize, contentRect: CGRect) -> NSImage? {
+    private static func nineSliceCap(haloInset: CGFloat, cornerRadius: CGFloat, featherBlur: CGFloat) -> CGFloat {
+        ceil(haloInset + cornerRadius + ceil(featherBlur) + 2)
+    }
+
+    /// Creates a tiny Retina 9-slice (`capInsets`) feathered alpha mask cached once per configuration.
+    /// Stretching the straight center strip gives pixel-identical Gaussian-feathered edges at ANY
+    /// window size with ZERO CPU bitmap rasterization during open or resize animations.
+    private static func cachedNineSliceMask(
+        haloInset: CGFloat,
+        cornerRadius: CGFloat,
+        featherBlur: CGFloat
+    ) -> NSImage? {
+        let key = MaskCacheKey(
+            halo: Int(haloInset.rounded()),
+            radius: Int(cornerRadius.rounded()),
+            blur: Int(featherBlur.rounded())
+        )
+        if let cached = maskCache[key] {
+            return cached
+        }
+
+        let cap = nineSliceCap(haloInset: haloInset, cornerRadius: cornerRadius, featherBlur: featherBlur)
+        let centerSpan: CGFloat = 6
+        let side = cap * 2 + centerSpan
+        let size = CGSize(width: side, height: side)
+        let contentRect = CGRect(
+            x: haloInset,
+            y: haloInset,
+            width: side - haloInset * 2,
+            height: side - haloInset * 2
+        )
+
+        guard let image = renderFeatheredMask(
+            size: size,
+            contentRect: contentRect,
+            cornerRadius: cornerRadius,
+            featherBlur: featherBlur
+        ) else {
+            return nil
+        }
+        image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        image.resizingMode = .stretch
+        maskCache[key] = image
+        return image
+    }
+
+    private static func renderFeatheredMask(
+        size: CGSize,
+        contentRect: CGRect,
+        cornerRadius: CGFloat,
+        featherBlur: CGFloat
+    ) -> NSImage? {
         let scale: CGFloat = 2.0
         let pixelW = max(1, Int((size.width * scale).rounded()))
         let pixelH = max(1, Int((size.height * scale).rounded()))
-
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -115,14 +197,14 @@ final class MistyGlassContainerView: NSView {
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
 
+        let clampedRadius = min(cornerRadius, min(contentRect.width, contentRect.height) / 2)
         let path = CGPath(
             roundedRect: contentRect,
-            cornerWidth: cornerRadius,
-            cornerHeight: cornerRadius,
+            cornerWidth: clampedRadius,
+            cornerHeight: clampedRadius,
             transform: nil
         )
 
-        // Draw core + soft feathered halo twice for a lush, continuous mist roll-off
         ctx.saveGState()
         ctx.setShadow(
             offset: .zero,
@@ -144,57 +226,69 @@ final class MistyGlassContainerView: NSView {
         return image
     }
 
-    // MARK: - Interruptible GPU Enter / Exit Motion (Compositor-Only transform & opacity)
+    // MARK: - Interruptible GPU Spring Enter / Exit Motion (Compositor-Only transform & opacity)
 
-    private static let appleEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+    private static let appleEaseOut = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
     private static let appleSoftOut = CAMediaTimingFunction(controlPoints: 0.25, 0.95, 0.35, 1.0)
 
-    /// Origin-aware materialize transition: grows softly from the cursor/caret direction (scale 0.955 -> 1.0).
+    /// Origin-aware spring materialize transition for Window 1 (Main History Panel).
+    /// Always starts cleanly from hidden state unless actively interrupting an in-flight exit animation.
     func animateEnter(fromTop: Bool, reduceMotion: Bool) {
         guard let layer else { return }
+        let wasExiting = isAnimatingExit
+        isAnimatingExit = false
+
+        let liveOpacity = wasExiting ? (layer.presentation()?.opacity ?? 0) : 0
+        let liveTransform = wasExiting ? layer.presentation()?.transform : nil
+
         layer.removeAnimation(forKey: "ep_exit")
+        layer.removeAnimation(forKey: "ep_enter_opacity")
+        layer.removeAnimation(forKey: "ep_enter_transform")
         layer.removeAnimation(forKey: "ep_enter")
 
-        let duration: CFTimeInterval = reduceMotion ? 0.11 : 0.18
-        let currentOpacity = layer.presentation()?.opacity ?? 0
-
+        let opacityDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.14
         let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = currentOpacity
+        opacityAnim.fromValue = Float(liveOpacity)
         opacityAnim.toValue = Float(1.0)
-        opacityAnim.duration = duration
+        opacityAnim.duration = opacityDuration
         opacityAnim.timingFunction = Self.appleEaseOut
+        opacityAnim.isRemovedOnCompletion = true
 
         layer.opacity = 1.0
+        layer.add(opacityAnim, forKey: "ep_enter_opacity")
 
         if reduceMotion {
             layer.transform = CATransform3DIdentity
-            layer.add(opacityAnim, forKey: "ep_enter")
             return
         }
 
-        let dy: CGFloat = fromTop ? 7 : -7
-        let pivotOffsetY: CGFloat = fromTop ? (bounds.height * 0.32) : (-bounds.height * 0.32)
-        let startTransform = Self.pivotScaleTranslate(
-            scale: 0.955,
+        let w = max(bounds.width, 280)
+        let h = max(bounds.height, 140)
+        let dy: CGFloat = fromTop ? 10 : -10
+        // AppKit layer anchorPoint is (0, 0) bottom-left, so top-center is (w*0.5, h*0.88)
+        let pivotX: CGFloat = w * 0.5
+        let pivotY: CGFloat = fromTop ? (h * 0.88) : (h * 0.12)
+        let startTransform = liveTransform ?? Self.pivotScaleTranslate(
+            scale: 0.942,
             tx: 0,
             ty: dy,
-            pivotY: pivotOffsetY
+            pivotX: pivotX,
+            pivotY: pivotY
         )
 
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = layer.presentation()?.transform ?? startTransform
-        transformAnim.toValue = CATransform3DIdentity
-        transformAnim.duration = duration
-        transformAnim.timingFunction = Self.appleEaseOut
-
-        let group = CAAnimationGroup()
-        group.animations = [opacityAnim, transformAnim]
-        group.duration = duration
-        group.timingFunction = Self.appleEaseOut
-        group.isRemovedOnCompletion = true
+        // Critically-near-damped GPU spring (ζ ≈ 0.93): crisp initial acceleration, silky settle, zero sloppy bounce
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = startTransform
+        spring.toValue = CATransform3DIdentity
+        spring.mass = 1.0
+        spring.stiffness = 460
+        spring.damping = 40
+        spring.initialVelocity = 0
+        spring.duration = min(spring.settlingDuration, 0.34)
+        spring.isRemovedOnCompletion = true
 
         layer.transform = CATransform3DIdentity
-        layer.add(group, forKey: "ep_enter")
+        layer.add(spring, forKey: "ep_enter_transform")
     }
 
     /// Symmetric dismiss transition returning gently toward the trigger origin.
@@ -203,21 +297,28 @@ final class MistyGlassContainerView: NSView {
             completion()
             return
         }
+        isAnimatingExit = true
+
+        let liveOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let liveTransform = layer.presentation()?.transform ?? layer.transform
+
+        layer.removeAnimation(forKey: "ep_enter_opacity")
+        layer.removeAnimation(forKey: "ep_enter_transform")
         layer.removeAnimation(forKey: "ep_enter")
         layer.removeAnimation(forKey: "ep_exit")
 
-        let duration: CFTimeInterval = reduceMotion ? 0.09 : 0.13
-        let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let duration: CFTimeInterval = reduceMotion ? 0.09 : 0.135
 
         CATransaction.begin()
-        CATransaction.setCompletionBlock {
+        CATransaction.setCompletionBlock { [weak self] in
             Task { @MainActor in
+                self?.isAnimatingExit = false
                 completion()
             }
         }
 
         let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = currentOpacity
+        opacityAnim.fromValue = liveOpacity
         opacityAnim.toValue = Float(0.0)
         opacityAnim.duration = duration
         opacityAnim.timingFunction = Self.appleSoftOut
@@ -230,17 +331,21 @@ final class MistyGlassContainerView: NSView {
             return
         }
 
-        let dy: CGFloat = toTop ? 5 : -5
-        let pivotOffsetY: CGFloat = toTop ? (bounds.height * 0.32) : (-bounds.height * 0.32)
+        let w = max(bounds.width, 280)
+        let h = max(bounds.height, 140)
+        let dy: CGFloat = toTop ? 7 : -7
+        let pivotX: CGFloat = w * 0.5
+        let pivotY: CGFloat = toTop ? (h * 0.88) : (h * 0.12)
         let endTransform = Self.pivotScaleTranslate(
-            scale: 0.968,
+            scale: 0.96,
             tx: 0,
             ty: dy,
-            pivotY: pivotOffsetY
+            pivotX: pivotX,
+            pivotY: pivotY
         )
 
         let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = layer.presentation()?.transform ?? layer.transform
+        transformAnim.fromValue = liveTransform
         transformAnim.toValue = endTransform
         transformAnim.duration = duration
         transformAnim.timingFunction = Self.appleSoftOut
@@ -256,63 +361,93 @@ final class MistyGlassContainerView: NSView {
         CATransaction.commit()
     }
 
-    /// Horizontal directional emerge for the side Quick Peek card (glides out from beside main panel).
+    /// Horizontal directional spring emerge for Window 2 (Side Quick Peek card),
+    /// gliding smoothly out from behind Window 1's adjacent frosted edge.
     func animateSideEnter(fromLeft: Bool, reduceMotion: Bool) {
         guard let layer else { return }
+        let wasExiting = isAnimatingExit
+        isAnimatingExit = false
+
+        let liveOpacity = wasExiting ? (layer.presentation()?.opacity ?? 0) : 0
+        let liveTransform = wasExiting ? layer.presentation()?.transform : nil
+
         layer.removeAnimation(forKey: "ep_side_exit")
+        layer.removeAnimation(forKey: "ep_side_enter_opacity")
+        layer.removeAnimation(forKey: "ep_side_enter_transform")
         layer.removeAnimation(forKey: "ep_side_enter")
 
-        let duration: CFTimeInterval = reduceMotion ? 0.11 : 0.19
+        let opacityDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.15
         let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = layer.presentation()?.opacity ?? Float(0)
+        opacityAnim.fromValue = Float(liveOpacity)
         opacityAnim.toValue = Float(1.0)
-        opacityAnim.duration = duration
+        opacityAnim.duration = opacityDuration
         opacityAnim.timingFunction = Self.appleEaseOut
+        opacityAnim.isRemovedOnCompletion = true
+
         layer.opacity = 1.0
+        layer.add(opacityAnim, forKey: "ep_side_enter_opacity")
 
         if reduceMotion {
             layer.transform = CATransform3DIdentity
-            layer.add(opacityAnim, forKey: "ep_side_enter")
             return
         }
 
-        let dx: CGFloat = fromLeft ? -11 : 11
-        let startTransform = Self.pivotScaleTranslate(scale: 0.962, tx: dx, ty: 0, pivotY: 0)
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = layer.presentation()?.transform ?? startTransform
-        transformAnim.toValue = CATransform3DIdentity
-        transformAnim.duration = duration
-        transformAnim.timingFunction = Self.appleEaseOut
+        let w = max(bounds.width, 320)
+        let h = max(bounds.height, 260)
+        let dx: CGFloat = fromLeft ? -18 : 18
+        // Anchor horizontally on the edge touching Window 1, vertically centered
+        let pivotX: CGFloat = fromLeft ? (w * 0.08) : (w * 0.92)
+        let pivotY: CGFloat = h * 0.5
+        let startTransform = liveTransform ?? Self.pivotScaleTranslate(
+            scale: 0.946,
+            tx: dx,
+            ty: 0,
+            pivotX: pivotX,
+            pivotY: pivotY
+        )
 
-        let group = CAAnimationGroup()
-        group.animations = [opacityAnim, transformAnim]
-        group.duration = duration
-        group.timingFunction = Self.appleEaseOut
-        group.isRemovedOnCompletion = true
+        // Slightly softer spring than Window 1 (ζ ≈ 0.92) for natural trailing follow-through
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = startTransform
+        spring.toValue = CATransform3DIdentity
+        spring.mass = 1.0
+        spring.stiffness = 380
+        spring.damping = 36
+        spring.initialVelocity = 0
+        spring.duration = min(spring.settlingDuration, 0.38)
+        spring.isRemovedOnCompletion = true
 
         layer.transform = CATransform3DIdentity
-        layer.add(group, forKey: "ep_side_enter")
+        layer.add(spring, forKey: "ep_side_enter_transform")
     }
 
-    /// Symmetric tuck-back for the side Quick Peek card.
+    /// Symmetric tuck-back for Window 2 (glides cleanly back behind Window 1's side edge).
     func animateSideExit(toLeft: Bool, reduceMotion: Bool, completion: @escaping @MainActor () -> Void) {
         guard let layer else {
             completion()
             return
         }
+        isAnimatingExit = true
+
+        let liveOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let liveTransform = layer.presentation()?.transform ?? layer.transform
+
+        layer.removeAnimation(forKey: "ep_side_enter_opacity")
+        layer.removeAnimation(forKey: "ep_side_enter_transform")
         layer.removeAnimation(forKey: "ep_side_enter")
         layer.removeAnimation(forKey: "ep_side_exit")
 
-        let duration: CFTimeInterval = reduceMotion ? 0.08 : 0.12
+        let duration: CFTimeInterval = reduceMotion ? 0.08 : 0.11
         CATransaction.begin()
-        CATransaction.setCompletionBlock {
+        CATransaction.setCompletionBlock { [weak self] in
             Task { @MainActor in
+                self?.isAnimatingExit = false
                 completion()
             }
         }
 
         let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = layer.presentation()?.opacity ?? layer.opacity
+        opacityAnim.fromValue = liveOpacity
         opacityAnim.toValue = Float(0.0)
         opacityAnim.duration = duration
         opacityAnim.timingFunction = Self.appleSoftOut
@@ -324,10 +459,20 @@ final class MistyGlassContainerView: NSView {
             return
         }
 
-        let dx: CGFloat = toLeft ? -8 : 8
-        let endTransform = Self.pivotScaleTranslate(scale: 0.972, tx: dx, ty: 0, pivotY: 0)
+        let w = max(bounds.width, 320)
+        let h = max(bounds.height, 260)
+        let dx: CGFloat = toLeft ? -14 : 14
+        let pivotX: CGFloat = toLeft ? (w * 0.08) : (w * 0.92)
+        let pivotY: CGFloat = h * 0.5
+        let endTransform = Self.pivotScaleTranslate(
+            scale: 0.962,
+            tx: dx,
+            ty: 0,
+            pivotX: pivotX,
+            pivotY: pivotY
+        )
         let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = layer.presentation()?.transform ?? layer.transform
+        transformAnim.fromValue = liveTransform
         transformAnim.toValue = endTransform
         transformAnim.duration = duration
         transformAnim.timingFunction = Self.appleSoftOut
@@ -345,6 +490,7 @@ final class MistyGlassContainerView: NSView {
 
     /// Resets layer transform/opacity instantaneously when hiding before paste.
     func resetMotionState() {
+        isAnimatingExit = false
         layer?.removeAllAnimations()
         layer?.transform = CATransform3DIdentity
         layer?.opacity = 1.0
@@ -354,12 +500,13 @@ final class MistyGlassContainerView: NSView {
         scale: CGFloat,
         tx: CGFloat,
         ty: CGFloat,
+        pivotX: CGFloat,
         pivotY: CGFloat
     ) -> CATransform3D {
         var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, tx, ty + pivotY, 0)
+        t = CATransform3DTranslate(t, tx + pivotX, ty + pivotY, 0)
         t = CATransform3DScale(t, scale, scale, 1.0)
-        t = CATransform3DTranslate(t, 0, -pivotY, 0)
+        t = CATransform3DTranslate(t, -pivotX, -pivotY, 0)
         return t
     }
 }

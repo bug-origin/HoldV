@@ -43,11 +43,38 @@ final class AssetCache {
         return icon
     }
 
-    /// Pre-warms app icons for visible items so scrolling hits RAM immediately.
-    func prewarmAppIcons(for bundleIDs: [String]) {
-        for id in Set(bundleIDs) {
-            _ = appIcon(forBundleID: id)
+    /// Pre-warms app icons asynchronously off the main thread so panel Frame 0 never waits on LaunchServices IPC.
+    func prewarmAppIconsAsync(for bundleIDs: [String]) {
+        let pending = Array(Set(bundleIDs)).filter { id in
+            !id.isEmpty
+                && appIconCache.object(forKey: id as NSString) == nil
+                && !missingAppBundleIDs.contains(id)
         }
+        guard !pending.isEmpty else { return }
+
+        Task(priority: .utility) { [weak self] in
+            let resolved = await Self.resolveApplicationPathsOffMain(bundleIDs: pending)
+            guard let self else { return }
+            for (bundleID, path) in resolved {
+                let key = bundleID as NSString
+                if self.appIconCache.object(forKey: key) != nil { continue }
+                if let path {
+                    let icon = NSWorkspace.shared.icon(forFile: path)
+                    icon.size = NSSize(width: 24, height: 24)
+                    self.appIconCache.setObject(icon, forKey: key)
+                } else {
+                    self.missingAppBundleIDs.insert(bundleID)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func resolveApplicationPathsOffMain(bundleIDs: [String]) async -> [(String, String?)] {
+        await Task.detached(priority: .utility) {
+            bundleIDs.map { id in
+                (id, NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.path)
+            }
+        }.value
     }
 
     // MARK: - File Icons

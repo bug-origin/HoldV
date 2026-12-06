@@ -5,6 +5,17 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3] - 2026-12-06
+
+### Improved
+- **Fluid Two-Window Staggered Spring Entrance**:
+  - Holding `⌘V` now reveals the main history list with an origin-anchored GPU `CASpringAnimation` (`t = 0ms`), followed ~70ms later by the side Quick Peek card gliding horizontally out from behind the main panel's frosted edge (`order(.below, relativeTo:)`), with symmetric exit motion and full Reduce Motion support.
+  - Fixed a stale `layer.presentation()` bug that could suppress repeat entrance animations and corrected AppKit bottom-left layer pivot centers for symmetric scaling.
+  - Kept the Quick Peek panel visible while cycling items with `⌘` + `V` instead of flashing it closed.
+- **Higher Overall 120Hz Smoothness**:
+  - Replaced per-frame full-window Gaussian mask re-rasterization on resize/open with a cached 9-slice (`capInsets`) feathered mask (`0ms` CPU mask work during search/height animations).
+  - Silently pre-warms both floating panels, first-page thumbnails, and top-item previews shortly after launch, moves LaunchServices app-icon resolution off the main thread, caches fresh row models between rapid opens, and reduces initial page batch size to 30 rows.
+
 ## [1.1.2] - 2026-12-06
 
 ### Added

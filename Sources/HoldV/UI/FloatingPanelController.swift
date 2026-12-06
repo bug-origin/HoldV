@@ -80,6 +80,16 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Silently constructs both floating windows off-screen shortly after launch so the very first
+    /// Hold `⌘V` invocation hits zero view-hierarchy allocation latency.
+    func prewarm() {
+        let main = ensurePanel()
+        main.contentView?.layoutSubtreeIfNeeded()
+        let peek = ensurePeekPanel()
+        peek.contentView?.layoutSubtreeIfNeeded()
+        appState.prewarmInitialAssets()
+    }
+
     /// Triggered by CommandVInterceptor (long-press or always-open Cmd+V).
     func handleCommandVOpenPopup() {
         Haptics.tap(enabled: appState.preferences.playHapticFeedback)
@@ -92,7 +102,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         guard isVisible, isCommandHeldForCycling else { return }
         didCycleWhileHoldingCommand = true
         appState.isCyclingWithModifier = true
-        appState.isQuickPeekVisible = false
         appState.moveSelection(delta: 1, wrap: true)
     }
 
@@ -135,7 +144,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = 1.0
-        panel.setFrame(windowFrame, display: true)
+        panel.setFrame(windowFrame, display: false)
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.makeKeyAndOrderFront(nil)
 
         if let misty = panel.contentView as? MistyGlassContainerView {
@@ -357,40 +367,43 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func ensurePeekPanel() -> QuickPeekPanel {
+        if let existing = peekPanel {
+            return existing
+        }
+
+        let peekWindowSize = NSSize(
+            width: Self.peekSize.width + Self.peekHalo * 2,
+            height: Self.peekSize.height + Self.peekHalo * 2
+        )
+        let p = QuickPeekPanel(
+            contentRect: NSRect(origin: .zero, size: peekWindowSize),
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.isFloatingPanel = true
+        p.level = .popUpMenu
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        p.backgroundColor = .clear
+        p.isOpaque = false
+        p.hasShadow = false
+        p.hidesOnDeactivate = false
+        p.acceptsMouseMovedEvents = true
+        p.contentView = GlassSurfaceFactory.makePanelContentView(
+            rootView: QuickPeekHostView(appState: appState),
+            haloInset: Self.peekHalo,
+            cornerRadius: 18,
+            featherBlur: 7
+        )
+        self.peekPanel = p
+        return p
+    }
+
     private func showQuickPeek() {
         guard let mainPanel = panel, mainPanel.isVisible, appState.selectedMatch != nil else { return }
 
-        let peek: QuickPeekPanel
-        if let existing = peekPanel {
-            peek = existing
-        } else {
-            let peekWindowSize = NSSize(
-                width: Self.peekSize.width + Self.peekHalo * 2,
-                height: Self.peekSize.height + Self.peekHalo * 2
-            )
-            let p = QuickPeekPanel(
-                contentRect: NSRect(origin: .zero, size: peekWindowSize),
-                styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
-            )
-            p.isFloatingPanel = true
-            p.level = .popUpMenu
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-            p.backgroundColor = .clear
-            p.isOpaque = false
-            p.hasShadow = false
-            p.hidesOnDeactivate = false
-            p.acceptsMouseMovedEvents = true
-            p.contentView = GlassSurfaceFactory.makePanelContentView(
-                rootView: QuickPeekHostView(appState: appState),
-                haloInset: Self.peekHalo,
-                cornerRadius: 18,
-                featherBlur: 7
-            )
-            self.peekPanel = p
-            peek = p
-        }
+        let peek = ensurePeekPanel()
 
         peekAnimationGeneration &+= 1
         let placedOnRight = repositionQuickPeek(peek, beside: mainPanel)
@@ -398,7 +411,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         peek.alphaValue = 1.0
-        peek.orderFront(nil)
+        peek.contentView?.layoutSubtreeIfNeeded()
+        // Order directly behind Window 1 so Window 2 glides smoothly out from behind Window 1's frosted edge
+        peek.order(.below, relativeTo: mainPanel.windowNumber)
         if let misty = peek.contentView as? MistyGlassContainerView {
             misty.animateSideEnter(fromLeft: placedOnRight, reduceMotion: reduceMotion)
         }

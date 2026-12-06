@@ -44,7 +44,7 @@ struct QuickPeekView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .animation(.easeOut(duration: 0.13), value: item.id)
+            .animation(.easeOut(duration: 0.09), value: item.id)
             .animation(.easeOut(duration: 0.14), value: showingQRCode)
 
             if !showingQRCode && shouldShowContentInsightStrip {

@@ -26,7 +26,7 @@ HoldV 是一个常驻菜单栏的 macOS 剪贴板历史工具，用来保存你�
 
 ### 直接下载安装包
 
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.2-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。后续版本可直接在应用内通过 GitHub Releases 一键更新。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.3-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。后续版本可直接在应用内通过 GitHub Releases 一键更新。
 
 ### 首次打开设置
 

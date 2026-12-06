@@ -25,13 +25,15 @@ final class AppState {
 
     @ObservationIgnored private var matchByID: [UUID: SearchMatch] = [:]
     @ObservationIgnored private var indexByID: [UUID: Int] = [:]
-    @ObservationIgnored private var displayPageLimit: Int = 60
-    @ObservationIgnored private var lastDisplayTimestamp: Date = Date()
+    @ObservationIgnored private var displayPageLimit: Int = 30
+    @ObservationIgnored private var lastDisplayTimestamp: Date = .distantPast
+    @ObservationIgnored private var itemsVersion: Int = 0
+    @ObservationIgnored private var lastRebuiltItemsVersion: Int = -1
 
     var searchQuery: String = "" {
         didSet {
             if oldValue != searchQuery {
-                displayPageLimit = 60
+                displayPageLimit = 30
                 rebuildSearchCache(preferFirstSelection: true)
                 onLayoutHeightMightChange?()
             }
@@ -309,12 +311,48 @@ final class AppState {
     func reloadFromStore() {
         do {
             allItems = try repository.fetchAll()
+            itemsVersion &+= 1
             storageStats = try repository.stats()
             lastDisplayTimestamp = Date()
             rebuildSearchCache(preferFirstSelection: false)
             onLayoutHeightMightChange?()
         } catch {
             logger.error("Failed to fetch clipboard history: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Quietly warms app icons and top visible thumbnails/previews in the background right after launch.
+    func prewarmInitialAssets() {
+        let bundleIDs = visibleRows.prefix(18).compactMap(\.item.sourceAppBundleID)
+        AssetCache.shared.prewarmAppIconsAsync(for: bundleIDs)
+
+        let topItems = Array(visibleRows.prefix(6).map(\.item))
+        let blobs = repository.blobs
+        Task(priority: .utility) {
+            for item in topItems {
+                if item.kind == .image, let key = item.thumbnailBlobKey ?? item.imageBlobKey {
+                    _ = await AssetCache.shared.loadBlobImageAsync(forKey: key, blobs: blobs, maxPixels: 160)
+                }
+            }
+        }
+        prewarmTopItemPreview()
+    }
+
+    private func prewarmTopItemPreview() {
+        guard let firstItem = cachedMatches.first?.item else { return }
+        let blobs = repository.blobs
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        Task(priority: .userInitiated) {
+            switch firstItem.kind {
+            case .image:
+                if let key = firstItem.imageBlobKey {
+                    _ = await AssetCache.shared.loadBlobImageAsync(forKey: key, blobs: blobs, maxPixels: 900)
+                }
+            case .text, .code, .richText:
+                _ = await TextPreviewCache.shared.loadPreview(for: firstItem, blobs: blobs, isDark: isDark)
+            default:
+                break
+            }
         }
     }
 
@@ -332,22 +370,32 @@ final class AppState {
         cancelAutoPeek()
         isQuickPeekVisible = false
         isPointerHoverArmed = false
-        displayPageLimit = 60
-        lastDisplayTimestamp = Date()
+        displayPageLimit = 30
 
-        // Avoid redundant SQLite fetch if already in sync — just refresh relative timestamps & reset query
+        let now = Date()
+        let cacheFresh = searchQuery.isEmpty
+            && lastRebuiltItemsVersion == itemsVersion
+            && now.timeIntervalSince(lastDisplayTimestamp) < 20
+            && !visibleRows.isEmpty
+
         if !searchQuery.isEmpty {
+            lastDisplayTimestamp = now
             searchQuery = "" // triggers rebuildSearchCache via didSet
-        } else {
+        } else if !cacheFresh {
+            lastDisplayTimestamp = now
             rebuildSearchCache(preferFirstSelection: true)
         }
+
+        // Set selection quietly and kick off top-item preview pre-decode immediately at t=0ms
+        // so Window 2 already has decoded content in RAM when it glides out ~70ms later.
         selectedItemID = cachedMatches.first?.item.id
         searchFocusTrigger &+= 1
-        scheduleAutoPeekIfAppropriate()
+        prewarmTopItemPreview()
+        scheduleAutoPeekIfAppropriate(initialOpen: true)
 
-        // Pre-warm app icons for first page so scrolling never hits LaunchServices
-        let bundleIDs = visibleRows.prefix(24).compactMap(\.item.sourceAppBundleID)
-        AssetCache.shared.prewarmAppIcons(for: bundleIDs)
+        // Pre-warm app icons asynchronously (NEVER blocks Frame 0)
+        let bundleIDs = visibleRows.prefix(20).compactMap(\.item.sourceAppBundleID)
+        AssetCache.shared.prewarmAppIconsAsync(for: bundleIDs)
     }
 
     func handlePanelDidClose() {
@@ -925,6 +973,9 @@ final class AppState {
         }
         visibleRows = rows
         hasMorePages = limit < results.count
+        if searchQuery.isEmpty {
+            lastRebuiltItemsVersion = itemsVersion
+        }
 
         ensureValidSelection(preferFirst: preferFirstSelection)
     }
@@ -942,9 +993,9 @@ final class AppState {
         }
     }
 
-    private func scheduleAutoPeekIfAppropriate() {
+    private func scheduleAutoPeekIfAppropriate(initialOpen: Bool = false) {
         cancelAutoPeek()
-        guard isPanelOpen, !isCyclingWithModifier else { return }
+        guard isPanelOpen else { return }
 
         guard let item = selectedMatch?.item else {
             isQuickPeekVisible = false
@@ -966,13 +1017,19 @@ final class AppState {
             return
         }
 
+        // Choreographed two-window entrance: Window 1 establishes at t=0ms, then Window 2 glides out
+        // cleanly from behind Window 1's edge ~70ms later (50ms under Reduce Motion).
         let targetID = item.id
-        let delayMs = (item.kind == .image || item.kind == .file) ? 120 : 160
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let delayMs: Int = if initialOpen {
+            reduceMotion ? 50 : 70
+        } else {
+            75
+        }
         autoPeekTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self,
                   self.isPanelOpen,
-                  !self.isCyclingWithModifier,
                   self.selectedMatch?.item.id == targetID else {
                 return
             }
