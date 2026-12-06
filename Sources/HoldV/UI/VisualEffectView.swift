@@ -16,6 +16,7 @@ final class MistyGlassContainerView: NSView {
     private var lastExactMaskSize: CGSize = .zero
     private var isUsingNineSliceMask: Bool = false
     private var isAnimatingExit: Bool = false
+    private var motionToken: Int = 0
 
     private struct MaskCacheKey: Hashable {
         let halo: Int
@@ -226,44 +227,50 @@ final class MistyGlassContainerView: NSView {
         return image
     }
 
-    // MARK: - Interruptible GPU Spring Enter / Exit Motion (Compositor-Only transform & opacity)
+    // MARK: - Interruptible GPU Spring Enter / Smooth Exit Motion
+    // Uses `window.animator().alphaValue` for fade (preserving live NSVisualEffectView behind-window blur
+    // with zero frame-0 glass snap) paired with GPU-composited `CALayer.transform` motion.
 
     private static let appleEaseOut = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-    private static let appleSoftOut = CAMediaTimingFunction(controlPoints: 0.25, 0.95, 0.35, 1.0)
+    private static let appleExit = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.18, 1.0)
 
-    /// Origin-aware spring materialize transition for Window 1 (Main History Panel).
+    /// Origin-aware spring materialize transition for Window 1 (Main History Panel) & floating pills.
     /// Always starts cleanly from hidden state unless actively interrupting an in-flight exit animation.
     func animateEnter(fromTop: Bool, reduceMotion: Bool) {
         guard let layer else { return }
         let wasExiting = isAnimatingExit
         isAnimatingExit = false
+        motionToken &+= 1
 
-        let liveOpacity = wasExiting ? (layer.presentation()?.opacity ?? 0) : 0
         let liveTransform = wasExiting ? layer.presentation()?.transform : nil
 
         layer.removeAnimation(forKey: "ep_exit")
-        layer.removeAnimation(forKey: "ep_enter_opacity")
         layer.removeAnimation(forKey: "ep_enter_transform")
         layer.removeAnimation(forKey: "ep_enter")
-
-        let opacityDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.14
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = Float(liveOpacity)
-        opacityAnim.toValue = Float(1.0)
-        opacityAnim.duration = opacityDuration
-        opacityAnim.timingFunction = Self.appleEaseOut
-        opacityAnim.isRemovedOnCompletion = true
-
         layer.opacity = 1.0
-        layer.add(opacityAnim, forKey: "ep_enter_opacity")
+
+        let fadeDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.14
+        if let window {
+            if !wasExiting {
+                window.alphaValue = 0.0
+            }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = fadeDuration
+                ctx.timingFunction = Self.appleEaseOut
+                window.animator().alphaValue = 1.0
+            }
+        }
 
         if reduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             layer.transform = CATransform3DIdentity
+            CATransaction.commit()
             return
         }
 
-        let w = max(bounds.width, 280)
-        let h = max(bounds.height, 140)
+        let w = max(bounds.width, 160)
+        let h = max(bounds.height, 64)
         let dy: CGFloat = fromTop ? 10 : -10
         // AppKit layer anchorPoint is (0, 0) bottom-left, so top-center is (w*0.5, h*0.88)
         let pivotX: CGFloat = w * 0.5
@@ -287,78 +294,37 @@ final class MistyGlassContainerView: NSView {
         spring.duration = min(spring.settlingDuration, 0.34)
         spring.isRemovedOnCompletion = true
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layer.transform = CATransform3DIdentity
+        CATransaction.commit()
         layer.add(spring, forKey: "ep_enter_transform")
     }
 
-    /// Symmetric dismiss transition returning gently toward the trigger origin.
-    func animateExit(toTop: Bool, reduceMotion: Bool, completion: @escaping @MainActor () -> Void) {
-        guard let layer else {
-            completion()
-            return
-        }
-        isAnimatingExit = true
-
-        let liveOpacity = layer.presentation()?.opacity ?? layer.opacity
-        let liveTransform = layer.presentation()?.transform ?? layer.transform
-
-        layer.removeAnimation(forKey: "ep_enter_opacity")
-        layer.removeAnimation(forKey: "ep_enter_transform")
-        layer.removeAnimation(forKey: "ep_enter")
-        layer.removeAnimation(forKey: "ep_exit")
-
-        let duration: CFTimeInterval = reduceMotion ? 0.09 : 0.135
-
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            Task { @MainActor in
-                self?.isAnimatingExit = false
-                completion()
-            }
-        }
-
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = liveOpacity
-        opacityAnim.toValue = Float(0.0)
-        opacityAnim.duration = duration
-        opacityAnim.timingFunction = Self.appleSoftOut
-
-        layer.opacity = 0.0
-
-        if reduceMotion {
-            layer.add(opacityAnim, forKey: "ep_exit")
-            CATransaction.commit()
-            return
-        }
-
-        let w = max(bounds.width, 280)
-        let h = max(bounds.height, 140)
-        let dy: CGFloat = toTop ? 7 : -7
-        let pivotX: CGFloat = w * 0.5
-        let pivotY: CGFloat = toTop ? (h * 0.88) : (h * 0.12)
+    /// Symmetric smooth dismiss transition returning gently toward the trigger origin.
+    func animateExit(
+        toTop: Bool,
+        duration: CFTimeInterval = 0.20,
+        reduceMotion: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        let w = max(bounds.width, 160)
+        let h = max(bounds.height, 64)
+        let dy: CGFloat = toTop ? 10 : -10
         let endTransform = Self.pivotScaleTranslate(
-            scale: 0.96,
+            scale: 0.945,
             tx: 0,
             ty: dy,
-            pivotX: pivotX,
-            pivotY: pivotY
+            pivotX: w * 0.5,
+            pivotY: toTop ? (h * 0.88) : (h * 0.12)
         )
-
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = liveTransform
-        transformAnim.toValue = endTransform
-        transformAnim.duration = duration
-        transformAnim.timingFunction = Self.appleSoftOut
-
-        let group = CAAnimationGroup()
-        group.animations = [opacityAnim, transformAnim]
-        group.duration = duration
-        group.timingFunction = Self.appleSoftOut
-        group.isRemovedOnCompletion = true
-
-        layer.transform = endTransform
-        layer.add(group, forKey: "ep_exit")
-        CATransaction.commit()
+        runSmoothExit(
+            endTransform: endTransform,
+            duration: reduceMotion ? min(duration, 0.10) : duration,
+            reduceMotion: reduceMotion,
+            animKey: "ep_exit",
+            completion: completion
+        )
     }
 
     /// Horizontal directional spring emerge for Window 2 (Side Quick Peek card),
@@ -367,33 +333,37 @@ final class MistyGlassContainerView: NSView {
         guard let layer else { return }
         let wasExiting = isAnimatingExit
         isAnimatingExit = false
+        motionToken &+= 1
 
-        let liveOpacity = wasExiting ? (layer.presentation()?.opacity ?? 0) : 0
         let liveTransform = wasExiting ? layer.presentation()?.transform : nil
 
         layer.removeAnimation(forKey: "ep_side_exit")
-        layer.removeAnimation(forKey: "ep_side_enter_opacity")
         layer.removeAnimation(forKey: "ep_side_enter_transform")
         layer.removeAnimation(forKey: "ep_side_enter")
-
-        let opacityDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.15
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = Float(liveOpacity)
-        opacityAnim.toValue = Float(1.0)
-        opacityAnim.duration = opacityDuration
-        opacityAnim.timingFunction = Self.appleEaseOut
-        opacityAnim.isRemovedOnCompletion = true
-
         layer.opacity = 1.0
-        layer.add(opacityAnim, forKey: "ep_side_enter_opacity")
+
+        let fadeDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.15
+        if let window {
+            if !wasExiting {
+                window.alphaValue = 0.0
+            }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = fadeDuration
+                ctx.timingFunction = Self.appleEaseOut
+                window.animator().alphaValue = 1.0
+            }
+        }
 
         if reduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             layer.transform = CATransform3DIdentity
+            CATransaction.commit()
             return
         }
 
-        let w = max(bounds.width, 320)
-        let h = max(bounds.height, 260)
+        let w = max(bounds.width, 240)
+        let h = max(bounds.height, 160)
         let dx: CGFloat = fromLeft ? -18 : 18
         // Anchor horizontally on the edge touching Window 1, vertically centered
         let pivotX: CGFloat = fromLeft ? (w * 0.08) : (w * 0.92)
@@ -414,86 +384,196 @@ final class MistyGlassContainerView: NSView {
         spring.stiffness = 380
         spring.damping = 36
         spring.initialVelocity = 0
-        spring.duration = min(spring.settlingDuration, 0.38)
+        spring.duration = min(spring.settlingDuration, 0.36)
         spring.isRemovedOnCompletion = true
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layer.transform = CATransform3DIdentity
+        CATransaction.commit()
         layer.add(spring, forKey: "ep_side_enter_transform")
     }
 
     /// Symmetric tuck-back for Window 2 (glides cleanly back behind Window 1's side edge).
-    func animateSideExit(toLeft: Bool, reduceMotion: Bool, completion: @escaping @MainActor () -> Void) {
-        guard let layer else {
-            completion()
-            return
-        }
-        isAnimatingExit = true
+    func animateSideExit(
+        toLeft: Bool,
+        duration: CFTimeInterval = 0.19,
+        reduceMotion: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        let w = max(bounds.width, 240)
+        let h = max(bounds.height, 160)
+        let dx: CGFloat = toLeft ? -18 : 18
+        let endTransform = Self.pivotScaleTranslate(
+            scale: 0.945,
+            tx: dx,
+            ty: 0,
+            pivotX: toLeft ? (w * 0.08) : (w * 0.92),
+            pivotY: h * 0.5
+        )
+        runSmoothExit(
+            endTransform: endTransform,
+            duration: reduceMotion ? min(duration, 0.10) : duration,
+            reduceMotion: reduceMotion,
+            animKey: "ep_side_exit",
+            completion: completion
+        )
+    }
 
-        let liveOpacity = layer.presentation()?.opacity ?? layer.opacity
-        let liveTransform = layer.presentation()?.transform ?? layer.transform
+    /// Vertical dock emerge for Window 3 (Repeat Count card),
+    /// gliding smoothly out from behind the bottom (or top) edge of the Content Preview Card.
+    func animateDockEnter(fromTop: Bool, reduceMotion: Bool) {
+        guard let layer else { return }
+        let wasExiting = isAnimatingExit
+        isAnimatingExit = false
+        motionToken &+= 1
 
-        layer.removeAnimation(forKey: "ep_side_enter_opacity")
-        layer.removeAnimation(forKey: "ep_side_enter_transform")
-        layer.removeAnimation(forKey: "ep_side_enter")
-        layer.removeAnimation(forKey: "ep_side_exit")
+        let liveTransform = wasExiting ? layer.presentation()?.transform : nil
 
-        let duration: CFTimeInterval = reduceMotion ? 0.08 : 0.11
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            Task { @MainActor in
-                self?.isAnimatingExit = false
-                completion()
+        layer.removeAnimation(forKey: "ep_dock_exit")
+        layer.removeAnimation(forKey: "ep_dock_enter_transform")
+        layer.opacity = 1.0
+
+        let fadeDuration: CFTimeInterval = reduceMotion ? 0.11 : 0.15
+        if let window {
+            if !wasExiting {
+                window.alphaValue = 0.0
+            }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = fadeDuration
+                ctx.timingFunction = Self.appleEaseOut
+                window.animator().alphaValue = 1.0
             }
         }
 
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = liveOpacity
-        opacityAnim.toValue = Float(0.0)
-        opacityAnim.duration = duration
-        opacityAnim.timingFunction = Self.appleSoftOut
-        layer.opacity = 0.0
-
         if reduceMotion {
-            layer.add(opacityAnim, forKey: "ep_side_exit")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = CATransform3DIdentity
             CATransaction.commit()
             return
         }
 
-        let w = max(bounds.width, 320)
-        let h = max(bounds.height, 260)
-        let dx: CGFloat = toLeft ? -14 : 14
-        let pivotX: CGFloat = toLeft ? (w * 0.08) : (w * 0.92)
-        let pivotY: CGFloat = h * 0.5
-        let endTransform = Self.pivotScaleTranslate(
-            scale: 0.962,
-            tx: dx,
-            ty: 0,
+        let w = max(bounds.width, 160)
+        let h = max(bounds.height, 64)
+        let dy: CGFloat = fromTop ? 18 : -18
+        let pivotX: CGFloat = w * 0.5
+        let pivotY: CGFloat = fromTop ? (h * 0.92) : (h * 0.08)
+        let startTransform = liveTransform ?? Self.pivotScaleTranslate(
+            scale: 0.935,
+            tx: 0,
+            ty: dy,
             pivotX: pivotX,
             pivotY: pivotY
         )
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = liveTransform
-        transformAnim.toValue = endTransform
-        transformAnim.duration = duration
-        transformAnim.timingFunction = Self.appleSoftOut
 
-        let group = CAAnimationGroup()
-        group.animations = [opacityAnim, transformAnim]
-        group.duration = duration
-        group.timingFunction = Self.appleSoftOut
-        group.isRemovedOnCompletion = true
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = startTransform
+        spring.toValue = CATransform3DIdentity
+        spring.mass = 1.0
+        spring.stiffness = 420
+        spring.damping = 36
+        spring.initialVelocity = 0
+        spring.duration = min(spring.settlingDuration, 0.34)
+        spring.isRemovedOnCompletion = true
 
-        layer.transform = endTransform
-        layer.add(group, forKey: "ep_side_exit")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = CATransform3DIdentity
         CATransaction.commit()
+        layer.add(spring, forKey: "ep_dock_enter_transform")
     }
 
-    /// Resets layer transform/opacity instantaneously when hiding before paste.
+    /// Symmetric vertical tuck-back for Window 3 (glides smoothly back behind the Content Preview Card).
+    func animateDockExit(
+        toTop: Bool,
+        duration: CFTimeInterval = 0.20,
+        reduceMotion: Bool,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        let w = max(bounds.width, 160)
+        let h = max(bounds.height, 64)
+        let dy: CGFloat = toTop ? 18 : -18
+        let endTransform = Self.pivotScaleTranslate(
+            scale: 0.935,
+            tx: 0,
+            ty: dy,
+            pivotX: w * 0.5,
+            pivotY: toTop ? (h * 0.92) : (h * 0.08)
+        )
+        runSmoothExit(
+            endTransform: endTransform,
+            duration: reduceMotion ? min(duration, 0.10) : duration,
+            reduceMotion: reduceMotion,
+            animKey: "ep_dock_exit",
+            completion: completion
+        )
+    }
+
+    private func runSmoothExit(
+        endTransform: CATransform3D,
+        duration: CFTimeInterval,
+        reduceMotion: Bool,
+        animKey: String,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard let layer else {
+            completion()
+            return
+        }
+
+        isAnimatingExit = true
+        motionToken &+= 1
+        let token = motionToken
+
+        let liveTransform = layer.presentation()?.transform ?? layer.transform
+        layer.removeAllAnimations()
+        layer.opacity = 1.0
+
+        if !reduceMotion {
+            let transformAnim = CABasicAnimation(keyPath: "transform")
+            transformAnim.fromValue = liveTransform
+            transformAnim.toValue = endTransform
+            transformAnim.duration = duration
+            transformAnim.timingFunction = Self.appleExit
+            transformAnim.isRemovedOnCompletion = true
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = endTransform
+            CATransaction.commit()
+            layer.add(transformAnim, forKey: animKey)
+        }
+
+        if let window {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = duration
+                ctx.timingFunction = Self.appleExit
+                window.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.motionToken == token else { return }
+                    self.isAnimatingExit = false
+                    completion()
+                }
+            })
+        } else {
+            isAnimatingExit = false
+            completion()
+        }
+    }
+
+    /// Resets layer transform/opacity and window alpha cleanly after orderOut or immediate hide.
     func resetMotionState() {
+        motionToken &+= 1
         isAnimatingExit = false
         layer?.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layer?.transform = CATransform3DIdentity
         layer?.opacity = 1.0
+        CATransaction.commit()
+        window?.alphaValue = 1.0
     }
 
     private static func pivotScaleTranslate(
@@ -568,10 +648,21 @@ struct PanelSearchTextField: NSViewRepresentable {
         if nsView.stringValue != text {
             nsView.stringValue = text
         }
+        if nsView.placeholderAttributedString?.string != placeholder {
+            nsView.placeholderAttributedString = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.62),
+                    .font: NSFont.systemFont(ofSize: 13, weight: .regular)
+                ]
+            )
+        }
         if context.coordinator.lastFocusTrigger != focusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
             DispatchQueue.main.async {
-                nsView.window?.makeFirstResponder(nsView)
+                guard let window = nsView.window, window.isVisible else { return }
+                window.makeKey()
+                window.makeFirstResponder(nsView)
                 if let editor = nsView.currentEditor() {
                     editor.selectedRange = NSRange(location: nsView.stringValue.count, length: 0)
                 }
@@ -590,6 +681,181 @@ struct PanelSearchTextField: NSViewRepresentable {
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
             parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.moveUp(_:))
+                || commandSelector == #selector(NSResponder.moveDown(_:))
+                || commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Borderless AppKit cell that vertically centers single-line text, placeholders,
+/// and the active field editor (`NSTextView`) pixel-accurately within its full control height.
+private final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
+    private func centeredRect(for bounds: NSRect) -> NSRect {
+        let contentHeight = cellSize(
+            forBounds: NSRect(x: 0, y: 0, width: bounds.width, height: .greatestFiniteMagnitude)
+        ).height
+        let textHeight = min(bounds.height, ceil(contentHeight))
+        // Round to half-point (exact physical pixel on Retina 2x displays)
+        let yOffset = max(0, ((bounds.height - textHeight) * 0.5 * 2.0).rounded() / 2.0)
+        return NSRect(
+            x: bounds.origin.x,
+            y: bounds.origin.y + yOffset,
+            width: bounds.width,
+            height: textHeight
+        )
+    }
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        centeredRect(for: super.titleRect(forBounds: rect))
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        centeredRect(for: super.drawingRect(forBounds: rect))
+    }
+
+    override func edit(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        event: NSEvent?
+    ) {
+        super.edit(withFrame: centeredRect(for: rect), in: controlView, editor: textObj, delegate: delegate, event: event)
+    }
+
+    override func select(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        start selStart: Int,
+        length selLength: Int
+    ) {
+        super.select(
+            withFrame: centeredRect(for: rect),
+            in: controlView,
+            editor: textObj,
+            delegate: delegate,
+            start: selStart,
+            length: selLength
+        )
+    }
+}
+
+/// Deterministic AppKit-backed digits-only numeric input for the Repeat Count dock inside a non-activating NSPanel.
+struct RepeatCountTextField: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    var placeholder: String
+    var focusTrigger: Int
+    var isActive: Bool = true
+    var maxValue: Int = 999
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.alignment = .left
+        field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        field.textColor = .labelColor
+        field.placeholderAttributedString = Self.makePlaceholder(placeholder)
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.lineBreakMode = .byClipping
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? 64,
+            height: proposal.height ?? 32
+        )
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if nsView.placeholderAttributedString?.string != placeholder {
+            nsView.placeholderAttributedString = Self.makePlaceholder(placeholder)
+        }
+        if context.coordinator.lastFocusTrigger != focusTrigger {
+            context.coordinator.lastFocusTrigger = focusTrigger
+            DispatchQueue.main.async {
+                guard context.coordinator.parent.isActive,
+                      let window = nsView.window,
+                      window.isVisible else { return }
+                window.makeKey()
+                window.makeFirstResponder(nsView)
+                if let editor = nsView.currentEditor() {
+                    editor.selectedRange = NSRange(location: nsView.stringValue.count, length: 0)
+                }
+            }
+        }
+    }
+
+    private static func makePlaceholder(_ string: String) -> NSAttributedString {
+        NSAttributedString(
+            string: string,
+            attributes: [
+                .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.62),
+                .font: NSFont.systemFont(ofSize: 12, weight: .regular)
+            ]
+        )
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: RepeatCountTextField
+        var lastFocusTrigger: Int = -1
+
+        init(_ parent: RepeatCountTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.isFocused = true
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.isFocused = false
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let rawDigits = field.stringValue.filter { $0.isASCII && $0.isNumber }
+            let trimmedZeros = String(rawDigits.drop(while: { $0 == "0" }))
+            let capped = String(trimmedZeros.prefix(3))
+            let sanitized: String
+            if let num = Int(capped), num > parent.maxValue {
+                sanitized = "\(parent.maxValue)"
+            } else {
+                sanitized = capped
+            }
+            if field.stringValue != sanitized {
+                field.stringValue = sanitized
+            }
+            if parent.text != sanitized {
+                parent.text = sanitized
+            }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

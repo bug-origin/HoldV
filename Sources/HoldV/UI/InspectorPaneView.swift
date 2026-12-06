@@ -22,6 +22,7 @@ struct QuickPeekView: View {
     let item: ClipboardItem
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingQRCode = false
+    @State private var decodeLinkURL = false
     @State private var liveTextSelection = LiveTextSelectionBridge.shared
 
     private var canGenerateQRCode: Bool {
@@ -31,6 +32,7 @@ struct QuickPeekView: View {
     }
 
     var body: some View {
+        let _ = appState.languageRevision
         VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topLeading) {
                 if showingQRCode && canGenerateQRCode {
@@ -69,6 +71,7 @@ struct QuickPeekView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onChange(of: item.id) { _, _ in
             showingQRCode = false
+            decodeLinkURL = false
         }
     }
 
@@ -85,7 +88,7 @@ struct QuickPeekView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
             }
-            Text("手机扫码直接获取")
+            Text(L10n.pick(zh: "手机扫码直接获取", en: "Scan with your phone", ja: "スマホでスキャンして取得", ko: "휴대폰으로 스캔하여 가져오기", es: "Escanea con tu teléfono"))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -106,6 +109,7 @@ struct QuickPeekView: View {
                 itemID: item.id,
                 fullKey: item.imageBlobKey,
                 thumbKey: item.thumbnailBlobKey,
+                hasDetectedText: item.ocrText?.isEmpty == false,
                 blobs: appState.repository.blobs
             )
 
@@ -129,7 +133,14 @@ struct QuickPeekView: View {
     @ViewBuilder
     private var filePreview: some View {
         if item.filePaths.count == 1, let path = item.filePaths.first {
-            SingleFileRichPeekView(itemID: item.id, path: path, isDark: colorScheme == .dark)
+            SingleFileRichPeekView(
+                appState: appState,
+                itemID: item.id,
+                path: path,
+                hasDetectedText: item.ocrText?.isEmpty == false,
+                isDark: colorScheme == .dark,
+                languageRevision: appState.languageRevision
+            )
         } else {
             MultiFilePeekView(paths: item.filePaths)
         }
@@ -142,6 +153,9 @@ struct QuickPeekView: View {
         if let c = item.colorDescriptor {
             let swiftColor = Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: c.alpha)
             let fg: Color = c.isLightColor ? Color.black.opacity(0.84) : Color.white.opacity(0.95)
+            let luminance = Self.relativeLuminance(r: c.red, g: c.green, b: c.blue)
+            let contrastWhite = (1.05) / (luminance + 0.05)
+            let contrastBlack = (luminance + 0.05) / 0.05
             VStack(spacing: 10) {
                 ZStack {
                     CheckerboardBackdrop(tileSize: 8)
@@ -151,6 +165,15 @@ struct QuickPeekView: View {
                         .foregroundStyle(fg)
                 }
                 .frame(height: 126)
+                .overlay(alignment: .bottomTrailing) {
+                    Text(String(format: "W %.1f:1 · B %.1f:1", contrastWhite, contrastBlack))
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(fg.opacity(0.82))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background((c.isLightColor ? Color.white : Color.black).opacity(0.24), in: Capsule())
+                        .padding(7)
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 VStack(spacing: 5) {
@@ -164,37 +187,78 @@ struct QuickPeekView: View {
         }
     }
 
+    private static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+        func linearize(_ c: Double) -> Double {
+            c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    }
+
     private var linkPreview: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let url = item.parsedURL {
                 let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 let queryItems = components?.queryItems ?? []
+                let decodedRaw = item.plainText.removingPercentEncoding
+                let canDecodeURL = item.plainText.contains("%") && decodedRaw != nil && decodedRaw != item.plainText
+                let displayURLText = (decodeLinkURL && canDecodeURL) ? (decodedRaw ?? item.plainText) : item.plainText
 
-                HStack(spacing: 9) {
+                HStack(spacing: 7) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(Color.accentColor.opacity(0.14))
-                            .frame(width: 32, height: 32)
+                            .frame(width: 30, height: 30)
                         Image(systemName: url.scheme?.lowercased() == "https" ? "lock.fill" : "globe")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                     }
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Text(url.host ?? "网页链接")
-                            .font(.system(size: 13.5, weight: .semibold))
+                        Text(url.host ?? L10n.pick(zh: "网页链接", en: "Web Link", ja: "Web リンク", ko: "웹 링크", es: "Enlace web"))
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                        Text(url.path.isEmpty || url.path == "/" ? "按 ⌘O 可直接在浏览器打开" : url.path)
+                        Text(
+                            url.path.isEmpty || url.path == "/"
+                                ? L10n.pick(zh: "按 ⌘O 可直接在浏览器打开", en: "Press ⌘O to open in browser", ja: "⌘O でブラウザで開く", ko: "⌘O로 브라우저에서 열기", es: "Pulsa ⌘O para abrir en el navegador")
+                                : (decodeLinkURL ? (url.path.removingPercentEncoding ?? url.path) : url.path)
+                        )
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary.opacity(0.8))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
+
+                    if canDecodeURL {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                decodeLinkURL.toggle()
+                            }
+                        } label: {
+                            Text(
+                                decodeLinkURL
+                                    ? L10n.pick(zh: "已解码", en: "Decoded", ja: "デコード済", ko: "디코딩됨", es: "Decod.")
+                                    : L10n.pick(zh: "解码", en: "Decode", ja: "デコード", ko: "디코딩", es: "Decod.")
+                            )
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(decodeLinkURL ? Color.white : Color.secondary.opacity(0.9))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                decodeLinkURL ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(TactileChipButtonStyle())
+                    }
+
                     if let cleaned = TextTransformer.cleanTrackingURL(url) {
                         Button {
-                            appState.pasteCustomText(cleaned.absoluteString, label: "净化链接")
+                            appState.pasteCustomText(
+                                cleaned.absoluteString,
+                                label: L10n.pick(zh: "净化链接", en: "Clean URL", ja: "クリーン URL", ko: "정리된 URL", es: "URL limpia")
+                            )
                         } label: {
-                            Text("去追踪参数")
+                            Text(L10n.pick(zh: "去追踪", en: "Clean", ja: "追跡除去", ko: "추적 제거", es: "Limpiar"))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Color.accentColor)
                                 .padding(.horizontal, 7)
@@ -202,47 +266,76 @@ struct QuickPeekView: View {
                                 .background(Color.accentColor.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(TactileChipButtonStyle())
-                        .help("移除 utm/spm 等追踪参数并粘贴")
-                    } else {
+                        .help(L10n.pick(zh: "移除 utm/spm 等追踪参数并粘贴", en: "Strip utm/spm tracking parameters and paste", ja: "utm/spm 等のトラッキングパラメータを削除してペースト", ko: "utm/spm 등 추적 매개변수를 제거하고 붙여넣기", es: "Quitar parámetros de rastreo utm/spm y pegar"))
+                    } else if !canDecodeURL {
                         semanticPill(url.scheme?.uppercased() ?? "URL", tint: .accentColor)
                     }
                 }
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(item.plainText)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.primary.opacity(0.88))
-                            .lineSpacing(3.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(9)
-                            .background(
-                                Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            )
+                        Button {
+                            if decodeLinkURL, let decodedRaw {
+                                appState.pasteCustomText(
+                                    decodedRaw,
+                                    label: L10n.pick(zh: "解码链接", en: "Decoded URL", ja: "デコード URL", ko: "디코딩 URL", es: "URL decodificada")
+                                )
+                            } else {
+                                appState.commit(item: item, mode: .original)
+                            }
+                        } label: {
+                            Text(displayURLText)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .lineSpacing(3.5)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(9)
+                                .background(
+                                    Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
 
                         if !queryItems.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("查询参数（\(queryItems.count)）")
+                                Text(L10n.pick(
+                                    zh: "查询参数（\(queryItems.count) · 点击复制值）",
+                                    en: "Query Params (\(queryItems.count) · click to copy)",
+                                    ja: "クエリパラメータ（\(queryItems.count) · クリックでコピー）",
+                                    ko: "쿼리 매개변수 (\(queryItems.count) · 클릭하여 복사)",
+                                    es: "Parámetros (\(queryItems.count) · clic para copiar)"
+                                ))
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(.secondary.opacity(0.75))
-                                ForEach(Array(queryItems.prefix(12).enumerated()), id: \.offset) { _, q in
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Text(q.name)
-                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(Color.accentColor)
-                                        Text(q.value ?? "")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundStyle(.primary.opacity(0.84))
-                                            .lineLimit(2)
-                                        Spacer(minLength: 0)
+                                ForEach(Array(queryItems.prefix(16).enumerated()), id: \.offset) { _, q in
+                                    let val = q.value ?? ""
+                                    Button {
+                                        appState.pasteCustomText(val.isEmpty ? q.name : val, label: q.name)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 6) {
+                                            Text(q.name)
+                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(Color.accentColor)
+                                            Text(val)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.primary.opacity(0.84))
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "doc.on.doc")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.secondary.opacity(0.5))
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03),
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03),
-                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    )
+                                    .buttonStyle(TactileChipButtonStyle())
                                 }
                             }
                         }
@@ -312,17 +405,19 @@ struct QuickPeekView: View {
         let liveSelected = activeLiveSelectedText
         let ocrText = item.ocrText
         let ocrButtonLabel: String = {
-            if item.kind == .image { return "复制图中文字" }
+            if item.kind == .image {
+                return L10n.pick(zh: "复制图中文字", en: "Copy Image Text", ja: "画像内テキストをコピー", ko: "이미지 텍스트 복사", es: "Copiar texto")
+            }
             if let path = item.filePaths.first {
                 let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
                 if ["mp4", "mov", "m4v", "mkv", "avi", "webm"].contains(ext) {
-                    return "复制画面文字"
+                    return L10n.pick(zh: "复制画面文字", en: "Copy Video Text", ja: "動画内テキストをコピー", ko: "비디오 텍스트 복사", es: "Copiar texto")
                 }
                 if ClipboardItem.imageFileExtensions.contains(ext) {
-                    return "复制图中文字"
+                    return L10n.pick(zh: "复制图中文字", en: "Copy Image Text", ja: "画像内テキストをコピー", ko: "이미지 텍스트 복사", es: "Copiar texto")
                 }
             }
-            return "复制提取文字"
+            return L10n.pick(zh: "复制提取文字", en: "Copy Extracted Text", ja: "抽出テキストをコピー", ko: "추출 텍스트 복사", es: "Copiar texto")
         }()
 
         return HStack(spacing: 6) {
@@ -345,13 +440,20 @@ struct QuickPeekView: View {
                     if qrURL != nil {
                         appState.openExternalURLString(qrPayload)
                     } else {
-                        appState.pasteCustomText(qrPayload, label: "二维码内容")
+                        appState.pasteCustomText(
+                            qrPayload,
+                            label: L10n.pick(zh: "二维码内容", en: "QR Payload", ja: "QR 内容", ko: "QR 내용", es: "contenido QR")
+                        )
                     }
                 } label: {
                     HStack(spacing: 3.5) {
                         Image(systemName: "qrcode")
                             .font(.system(size: 9.5, weight: .medium))
-                        Text(qrURL != nil ? "打开二维码" : "复制二维码")
+                        Text(
+                            qrURL != nil
+                                ? L10n.pick(zh: "打开二维码", en: "Open QR", ja: "QR を開く", ko: "QR 열기", es: "Abrir QR")
+                                : L10n.pick(zh: "复制二维码", en: "Copy QR", ja: "QR をコピー", ko: "QR 복사", es: "Copiar QR")
+                        )
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(Color.accentColor)
@@ -364,12 +466,15 @@ struct QuickPeekView: View {
 
             if let liveSelected {
                 Button {
-                    appState.pasteCustomText(liveSelected, label: "选中文字")
+                    appState.pasteCustomText(
+                        liveSelected,
+                        label: L10n.pick(zh: "选中文字", en: "Selected Text", ja: "選択テキスト", ko: "선택한 텍스트", es: "texto seleccionado")
+                    )
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "text.cursor")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("复制选中文字")
+                        Text(L10n.pick(zh: "复制选中文字", en: "Copy Selection", ja: "選択部分をコピー", ko: "선택 복사", es: "Copiar selección"))
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(Color.white)
@@ -380,7 +485,10 @@ struct QuickPeekView: View {
                 .buttonStyle(TactileChipButtonStyle())
             } else if let ocrText, !ocrText.isEmpty {
                 Button {
-                    appState.pasteCustomText(ocrText, label: "识别文字")
+                    appState.pasteCustomText(
+                        ocrText,
+                        label: L10n.pick(zh: "识别文字", en: "Extracted Text", ja: "認識テキスト", ko: "인식된 텍스트", es: "texto extraído")
+                    )
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "text.viewfinder")
@@ -410,20 +518,28 @@ struct QuickPeekView: View {
                     .resizable()
                     .frame(width: 13, height: 13)
             }
-            Text(item.sourceAppName ?? "剪贴板")
+            Text(item.sourceAppName ?? L10n.pick(zh: "剪贴板", en: "Clipboard", ja: "クリップボード", ko: "클립보드", es: "Portapapeles"))
                 .lineLimit(1)
             Text("·")
                 .opacity(0.5)
             Text(RelativeTimeFormatter.shortString(for: item.updatedAt))
+                .lineLimit(1)
             Spacer()
             if item.kind == .richText || item.kind == .file {
-                Text(item.kind == .file ? "⇧↩ 路径 · ⌘O 访达" : "⇧↩ 纯文本")
+                Text(
+                    item.kind == .file
+                        ? L10n.pick(zh: "⇧↩ 路径 · ⌘O 访达", en: "⇧↩ Path · ⌘O Finder", ja: "⇧↩ パス · ⌘O Finder", ko: "⇧↩ 경로 · ⌘O Finder", es: "⇧↩ Ruta · ⌘O Finder")
+                        : L10n.pick(zh: "⇧↩ 纯文本", en: "⇧↩ Plain Text", ja: "⇧↩ テキスト", ko: "⇧↩ 일반 텍스트", es: "⇧↩ Sin formato")
+                )
                     .foregroundStyle(.secondary.opacity(0.78))
+                    .lineLimit(1)
             } else if item.kind == .link {
-                Text("⌘O 浏览器打开")
+                Text(L10n.pick(zh: "⌘O 浏览器打开", en: "⌘O Open", ja: "⌘O 開く", ko: "⌘O 열기", es: "⌘O Abrir"))
                     .foregroundStyle(.secondary.opacity(0.78))
+                    .lineLimit(1)
             } else {
                 Text(item.conciseStatText)
+                    .lineLimit(1)
             }
 
             if canGenerateQRCode {
@@ -437,12 +553,20 @@ struct QuickPeekView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(showingQRCode ? "返回内容预览" : "生成二维码（手机扫码带走）")
+                .help(
+                    showingQRCode
+                        ? L10n.pick(zh: "返回内容预览", en: "Back to preview", ja: "プレビューに戻る", ko: "미리보기로 돌아가기", es: "Volver a la vista previa")
+                        : L10n.pick(zh: "生成二维码（手机扫码带走）", en: "Show QR code for phone", ja: "QR コードを表示（スマホで読み取り）", ko: "QR 코드 표시 (휴대폰으로 스캔)", es: "Mostrar código QR para teléfono")
+                )
             }
 
             if appState.canRepeatPaste(item) {
                 Button {
-                    appState.openRepeatStrip(for: item)
+                    if appState.isRepeatStripVisible {
+                        appState.dismissRepeatStrip(resetCount: true)
+                    } else {
+                        appState.openRepeatStrip(for: item)
+                    }
                 } label: {
                     Image(systemName: "repeat")
                         .font(.system(size: 10.5, weight: .medium))
@@ -451,7 +575,7 @@ struct QuickPeekView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("连续粘贴多次（⌘+/⌘- 也可直接调节）")
+                .help(L10n.pick(zh: "连续粘贴多次（弹窗内连按两次 ⌘V 或 ⌘+/⌘-）", en: "Repeat paste multiple times (double-tap ⌘V or ⌘+/⌘-)", ja: "複数回連続ペースト（⌘V×2 または ⌘+/⌘-）", ko: "여러 번 연속 붙여넣기 (⌘V 두 번 또는 ⌘+/⌘-)", es: "Pegar varias veces (pulsa ⌘V dos veces o ⌘+/⌘-)"))
             }
         }
         .font(.system(size: 10.5, weight: .regular).monospacedDigit())
@@ -467,6 +591,10 @@ private struct AnalyzedTextPeekView: View {
     let isDark: Bool
     @State private var analyzed: AnalyzedTextPreview?
     @State private var revealSensitive = false
+    @State private var showMarkdownSource = false
+    @State private var showJWTHeader = false
+    @State private var showBase64Decoded = true
+    @State private var showRichTextAsCode = false
 
     private var sensitiveDetection: SensitiveContentDetector.Detection? {
         guard appState.preferences.maskSensitiveTokens else { return nil }
@@ -495,8 +623,12 @@ private struct AnalyzedTextPeekView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: item.id) { _, _ in
             revealSensitive = false
+            showMarkdownSource = false
+            showJWTHeader = false
+            showBase64Decoded = true
+            showRichTextAsCode = false
         }
-        .task(id: "\(item.id.uuidString)-\(isDark)") {
+        .task(id: "\(item.id.uuidString)-\(isDark)-\(appState.languageRevision)") {
             if let cached = TextPreviewCache.shared.cachedPreview(for: item, isDark: isDark) {
                 analyzed = cached
                 return
@@ -512,7 +644,10 @@ private struct AnalyzedTextPeekView: View {
     private func maskedSensitiveStage(_ detection: SensitiveContentDetector.Detection) -> some View {
         VStack(spacing: 12) {
             HStack {
-                semanticPill("\(detection.label) · 已脱敏", tint: .orange)
+                semanticPill(
+                    "\(detection.label) · \(L10n.pick(zh: "已脱敏", en: "Masked", ja: "マスク済み", ko: "가려짐", es: "Oculto"))",
+                    tint: .orange
+                )
                 Spacer()
                 Button {
                     revealSensitive = true
@@ -520,7 +655,7 @@ private struct AnalyzedTextPeekView: View {
                     HStack(spacing: 3.5) {
                         Image(systemName: "eye")
                             .font(.system(size: 10))
-                        Text("显示原文")
+                        Text(L10n.pick(zh: "显示原文", en: "Reveal", ja: "原文を表示", ko: "원본 보기", es: "Mostrar"))
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(.secondary)
@@ -544,7 +679,7 @@ private struct AnalyzedTextPeekView: View {
                 .lineLimit(3)
                 .padding(.horizontal, 12)
 
-            Text("粘贴时将自动还原为完整原文")
+            Text(L10n.pick(zh: "粘贴时将自动还原为完整原文", en: "Original value will be pasted automatically", ja: "ペースト時は元の内容がそのまま入力されます", ko: "붙여넣을 때 원본 내용이 자동으로 입력됩니다", es: "Se pegará el contenido original completo"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary.opacity(0.75))
 
@@ -555,37 +690,92 @@ private struct AnalyzedTextPeekView: View {
 
     @ViewBuilder
     private func content(for info: AnalyzedTextPreview) -> some View {
-        if let img = info.inlineImage {
-            ZStack {
-                if info.isSVGImage {
-                    CheckerboardBackdrop(tileSize: 8)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottomTrailing) {
-                floatingPillBadge(info.isSVGImage ? "SVG 矢量图" : "Data-URI 图片")
-            }
+        if let payload = info.inlineImagePayload {
+            Base64ImagePreviewStage(
+                appState: appState,
+                itemID: item.id,
+                payload: payload,
+                rawText: item.plainText,
+                isDark: isDark
+            )
         } else if let rtf = info.rtfAttributed {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    semanticPill("富文本", tint: .purple)
-                    Spacer()
-                    Text("\(item.plainText.count) 字")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.75))
+            let embeddedLang: CodeLanguage? = {
+                if case .code(let lang) = info.insight { return lang }
+                return nil
+            }()
+            if showRichTextAsCode, let embeddedLang {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 1) {
+                            miniSegmentButton(
+                                title: L10n.pick(zh: "富文本", en: "Rich", ja: "リッチ", ko: "서식", es: "Rico"),
+                                active: false
+                            ) {
+                                withAnimation(.easeOut(duration: 0.14)) { showRichTextAsCode = false }
+                            }
+                            miniSegmentButton(
+                                title: embeddedLang.displayName,
+                                active: true
+                            ) {}
+                        }
+                        .padding(2)
+                        .background(Color.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                        Spacer()
+                    }
+                    InteractiveCodeView(
+                        appState: appState,
+                        itemID: item.id,
+                        badge: embeddedLang.displayName,
+                        tint: languageTint(embeddedLang),
+                        language: embeddedLang,
+                        rawSource: item.plainText,
+                        metaLabel: L10n.lineCount(info.lineCount),
+                        isDark: isDark
+                    )
                 }
-                RichTextPreviewView(attributedString: rtf)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        semanticPill(ContentKind.richText.displayName, tint: .purple)
+                        if let embeddedLang {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) { showRichTextAsCode = true }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                    Text(L10n.pick(
+                                        zh: "以 \(embeddedLang.displayName) 查看",
+                                        en: "View as \(embeddedLang.displayName)",
+                                        ja: "\(embeddedLang.displayName) 表示",
+                                        ko: "\(embeddedLang.displayName) 보기",
+                                        es: "Ver como \(embeddedLang.displayName)"
+                                    ))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(TactileChipButtonStyle())
+                        }
+                        Spacer()
+                        Text(L10n.charCount(item.plainText.count))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.secondary.opacity(0.75))
+                    }
+                    RichTextPreviewView(attributedString: rtf)
+                }
             }
         } else {
             switch info.insight {
             case .jwt(let jwt):
-                jwtCard(jwt, payloadHighlighted: info.highlightedCode)
+                jwtCard(
+                    jwt,
+                    payloadHighlighted: info.highlightedCode,
+                    headerHighlighted: info.secondaryHighlightedCode
+                )
 
             case .timestamp(let ts):
                 timestampCard(ts)
@@ -595,21 +785,41 @@ private struct AnalyzedTextPeekView: View {
 
             case .markdown:
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack {
+                    HStack(spacing: 6) {
                         semanticPill("Markdown", tint: .indigo)
+
+                        HStack(spacing: 1) {
+                            miniSegmentButton(
+                                title: L10n.pick(zh: "渲染", en: "Preview", ja: "表示", ko: "미리보기", es: "Vista"),
+                                active: !showMarkdownSource
+                            ) {
+                                withAnimation(.easeOut(duration: 0.14)) { showMarkdownSource = false }
+                            }
+                            miniSegmentButton(
+                                title: L10n.pick(zh: "源码", en: "Source", ja: "原文", ko: "원본", es: "Código"),
+                                active: showMarkdownSource
+                            ) {
+                                withAnimation(.easeOut(duration: 0.14)) { showMarkdownSource = true }
+                            }
+                        }
+                        .padding(2)
+                        .background(Color.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+
                         Spacer()
-                        Text("\(info.lineCount) 行 · \(item.plainText.count) 字")
+                        Text("\(L10n.lineCount(info.lineCount)) · \(L10n.charCount(item.plainText.count))")
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.secondary.opacity(0.75))
                     }
                     ScrollView {
-                        if let rendered = info.renderedMarkdown {
+                        if !showMarkdownSource, let rendered = info.renderedMarkdown {
                             Text(rendered)
                                 .lineSpacing(4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            Text(item.plainText.prefix(4096))
-                                .font(.system(size: 12))
+                            Text(item.plainText.prefix(6144))
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.primary.opacity(0.9))
+                                .lineSpacing(3.5)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -618,48 +828,59 @@ private struct AnalyzedTextPeekView: View {
             case .keyValue(let pairs, let formatName):
                 keyValueCard(pairs: pairs, title: formatName)
 
-            case .json(_, let summary):
-                highlightedCodeCard(
+            case .base64Text(let decoded):
+                base64TextCard(decoded: decoded, highlightedDecoded: info.highlightedCode)
+
+            case .json(let pretty, let summary):
+                InteractiveCodeView(
+                    appState: appState,
+                    itemID: item.id,
                     badge: "JSON",
-                    meta: summary,
                     tint: .blue,
-                    attributed: info.highlightedCode,
-                    fallbackText: item.plainText,
-                    truncated: info.truncatedCharCount
+                    language: .json,
+                    rawSource: item.plainText,
+                    defaultPrettySource: pretty,
+                    metaLabel: summary,
+                    isDark: isDark
                 )
 
             case .code(let lang):
-                highlightedCodeCard(
+                InteractiveCodeView(
+                    appState: appState,
+                    itemID: item.id,
                     badge: lang.displayName,
-                    meta: "\(info.lineCount) 行",
                     tint: languageTint(lang),
-                    attributed: info.highlightedCode,
-                    fallbackText: item.plainText,
-                    truncated: info.truncatedCharCount
+                    language: lang,
+                    rawSource: item.plainText,
+                    metaLabel: L10n.lineCount(info.lineCount),
+                    isDark: isDark
                 )
 
             case .logTrace(let errs, let warns, let lines):
                 let meta = [
-                    errs > 0 ? "\(errs) 错误" : nil,
-                    warns > 0 ? "\(warns) 警告" : nil,
-                    "\(lines) 行"
+                    errs > 0 ? L10n.pick(zh: "\(errs) 错误", en: "\(errs) \(errs == 1 ? "error" : "errors")", ja: "\(errs) エラー", ko: "오류 \(errs)개", es: "\(errs) \(errs == 1 ? "error" : "errores")") : nil,
+                    warns > 0 ? L10n.pick(zh: "\(warns) 警告", en: "\(warns) \(warns == 1 ? "warning" : "warnings")", ja: "\(warns) 警告", ko: "경고 \(warns)개", es: "\(warns) \(warns == 1 ? "aviso" : "avisos")") : nil,
+                    L10n.lineCount(lines)
                 ].compactMap { $0 }.joined(separator: " · ")
-                highlightedCodeCard(
-                    badge: "日志",
-                    meta: meta,
+                InteractiveCodeView(
+                    appState: appState,
+                    itemID: item.id,
+                    badge: L10n.pick(zh: "日志", en: "Log", ja: "ログ", ko: "로그", es: "Registro"),
                     tint: errs > 0 ? .red : .orange,
-                    attributed: info.highlightedCode,
-                    fallbackText: item.plainText,
-                    truncated: info.truncatedCharCount
+                    language: .generic,
+                    rawSource: item.plainText,
+                    metaLabel: meta,
+                    isLog: true,
+                    isDark: isDark
                 )
 
             case .email(let addr):
                 singleTokenCard(
-                    badge: "电子邮箱",
+                    badge: L10n.pick(zh: "电子邮箱", en: "Email", ja: "メール", ko: "이메일", es: "Correo electrónico"),
                     symbol: "envelope.fill",
                     tint: .blue,
                     value: addr,
-                    actionLabel: "写邮件"
+                    actionLabel: L10n.pick(zh: "写邮件", en: "Compose Mail", ja: "メールを作成", ko: "메일 쓰기", es: "Escribir correo")
                 ) {
                     if let url = URL(string: "mailto:\(addr)") {
                         NSWorkspace.shared.open(url)
@@ -672,14 +893,14 @@ private struct AnalyzedTextPeekView: View {
                     symbol: "number.square.fill",
                     tint: .purple,
                     value: uuid,
-                    actionLabel: "复制小写"
+                    actionLabel: L10n.pick(zh: "复制小写", en: "Copy Lowercase", ja: "小文字でコピー", ko: "소문자 복사", es: "Copiar en minúsculas")
                 ) {
                     appState.pasteCustomText(uuid.lowercased(), label: "UUID")
                 }
 
             case .ipAddress(let ip):
                 singleTokenCard(
-                    badge: "IP 地址",
+                    badge: L10n.pick(zh: "IP 地址", en: "IP Address", ja: "IP アドレス", ko: "IP 주소", es: "Dirección IP"),
                     symbol: "network",
                     tint: .teal,
                     value: ip,
@@ -689,22 +910,25 @@ private struct AnalyzedTextPeekView: View {
 
             case .phone(let phone):
                 singleTokenCard(
-                    badge: "电话号码",
+                    badge: L10n.pick(zh: "电话号码", en: "Phone Number", ja: "電話番号", ko: "전화번호", es: "Número de teléfono"),
                     symbol: "phone.fill",
                     tint: .green,
                     value: phone,
-                    actionLabel: "复制纯数字"
+                    actionLabel: L10n.pick(zh: "复制纯数字", en: "Copy Digits Only", ja: "数字のみコピー", ko: "숫자만 복사", es: "Copiar solo dígitos")
                 ) {
                     let digits = phone.filter(\.isNumber)
-                    appState.pasteCustomText(digits, label: "号码")
+                    appState.pasteCustomText(
+                        digits,
+                        label: L10n.pick(zh: "号码", en: "Number", ja: "番号", ko: "번호", es: "número")
+                    )
                 }
 
             case .plain:
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
-                        semanticPill("文本", tint: .secondary)
+                        semanticPill(ContentKind.text.displayName, tint: .secondary)
                         Spacer()
-                        Text(info.lineCount > 1 ? "\(item.plainText.count) 字 · \(info.lineCount) 行" : "\(item.plainText.count) 字")
+                        Text(info.lineCount > 1 ? "\(L10n.charCount(item.plainText.count)) · \(L10n.lineCount(info.lineCount))" : L10n.charCount(item.plainText.count))
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.secondary.opacity(0.75))
                     }
@@ -720,44 +944,87 @@ private struct AnalyzedTextPeekView: View {
         }
     }
 
-    private func highlightedCodeCard(
-        badge: String,
-        meta: String,
-        tint: Color,
-        attributed: AttributedString?,
-        fallbackText: String,
-        truncated: Int
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func miniSegmentButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.8))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    active
+                        ? (isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
+                        : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func base64TextCard(decoded: String, highlightedDecoded: AttributedString?) -> some View {
+        let prettyIfJSON = CodeFormatter.format(decoded, language: .json) ?? decoded
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                semanticPill(badge, tint: tint)
-                Spacer()
-                Text(meta)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.78))
+                semanticPill("Base64", tint: .teal)
+
+                HStack(spacing: 1) {
+                    miniSegmentButton(
+                        title: L10n.pick(zh: "解码", en: "Decoded", ja: "デコード", ko: "디코딩", es: "Decod."),
+                        active: showBase64Decoded
+                    ) {
+                        withAnimation(.easeOut(duration: 0.14)) { showBase64Decoded = true }
+                    }
+                    miniSegmentButton(
+                        title: L10n.pick(zh: "原文", en: "Base64", ja: "原文", ko: "원문", es: "Base64"),
+                        active: !showBase64Decoded
+                    ) {
+                        withAnimation(.easeOut(duration: 0.14)) { showBase64Decoded = false }
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                Button {
+                    appState.pasteCustomText(
+                        prettyIfJSON,
+                        label: L10n.pick(zh: "Base64 解码", en: "Decoded Base64", ja: "Base64 デコード", ko: "Base64 디코딩", es: "Base64 decodificado")
+                    )
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(L10n.pick(zh: "粘贴解码", en: "Paste", ja: "貼付", ko: "붙여넣기", es: "Pegar"))
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2.5)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
             }
 
             ScrollView([.vertical, .horizontal]) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let attributed {
-                        Text(attributed)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .lineSpacing(3.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if showBase64Decoded {
+                        if let highlightedDecoded {
+                            Text(highlightedDecoded)
+                                .font(.system(size: 11.5, design: .monospaced))
+                        } else {
+                            Text(prettyIfJSON.prefix(6144))
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.primary.opacity(0.92))
+                        }
                     } else {
-                        Text(fallbackText.prefix(4096))
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.primary.opacity(0.9))
-                            .lineSpacing(3.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    if truncated > 0 {
-                        Text("… 还有 \(truncated) 字符（粘贴时保持完整内容）")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary.opacity(0.68))
+                        Text(item.plainText.prefix(4096))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary.opacity(0.9))
                     }
                 }
+                .lineSpacing(3.5)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(9)
             }
             .background(
@@ -767,19 +1034,50 @@ private struct AnalyzedTextPeekView: View {
         }
     }
 
-    private func jwtCard(_ jwt: JWTPreview, payloadHighlighted: AttributedString?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                semanticPill("JWT Token", tint: .orange)
+    private func jwtCard(
+        _ jwt: JWTPreview,
+        payloadHighlighted: AttributedString?,
+        headerHighlighted: AttributedString?
+    ) -> some View {
+        let activeJSON = showJWTHeader ? jwt.headerJSON : jwt.payloadJSON
+        let activeHighlight = showJWTHeader ? headerHighlighted : payloadHighlighted
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                semanticPill("JWT", tint: .orange)
                 if let expiry = jwt.expiryLabel {
                     semanticPill(expiry, tint: (jwt.isExpired == true) ? .red : .green)
                 }
-                Spacer()
+
+                HStack(spacing: 1) {
+                    miniSegmentButton(title: "Payload", active: !showJWTHeader) {
+                        withAnimation(.easeOut(duration: 0.14)) { showJWTHeader = false }
+                    }
+                    miniSegmentButton(title: "Header", active: showJWTHeader) {
+                        withAnimation(.easeOut(duration: 0.14)) { showJWTHeader = true }
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+
+                Spacer(minLength: 2)
+
+                Button {
+                    appState.pasteCustomText(activeJSON, label: showJWTHeader ? "JWT Header" : "JWT Payload")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                        .frame(width: 22, height: 20)
+                        .background(Color.primary.opacity(isDark ? 0.09 : 0.05), in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+                .help(L10n.pick(zh: "复制解码 JSON", en: "Copy decoded JSON", ja: "デコード JSON をコピー", ko: "디코딩 JSON 복사", es: "Copiar JSON decodificado"))
             }
 
-            if let subject = jwt.subject, !subject.isEmpty {
+            if !showJWTHeader, let subject = jwt.subject, !subject.isEmpty {
                 HStack(spacing: 5) {
-                    Text("主体")
+                    Text(L10n.pick(zh: "主体", en: "Subject", ja: "対象", ko: "주체", es: "Sujeto"))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                     Text(subject)
@@ -791,10 +1089,10 @@ private struct AnalyzedTextPeekView: View {
 
             ScrollView([.vertical, .horizontal]) {
                 Group {
-                    if let payloadHighlighted {
-                        Text(payloadHighlighted)
+                    if let activeHighlight {
+                        Text(activeHighlight)
                     } else {
-                        Text(jwt.payloadJSON)
+                        Text(activeJSON)
                     }
                 }
                 .font(.system(size: 11, design: .monospaced))
@@ -810,27 +1108,48 @@ private struct AnalyzedTextPeekView: View {
     }
 
     private func timestampCard(_ ts: TimestampPreview) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let date = Date(timeIntervalSince1970: ts.epochSeconds)
+        let relative = RelativeTimeFormatter.shortString(for: date)
+        let secString = "\(Int64(ts.epochSeconds.rounded()))"
+        let msString = "\(Int64((ts.epochSeconds * 1000.0).rounded()))"
+
+        return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                semanticPill("Unix 时间戳", tint: .blue)
+                semanticPill(L10n.pick(zh: "Unix 时间戳", en: "Unix Timestamp", ja: "Unix タイムスタンプ", ko: "Unix 타임스탬프", es: "Marca Unix"), tint: .blue)
                 semanticPill(ts.precisionLabel, tint: .secondary)
                 Spacer()
+                Text(relative)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary.opacity(0.85))
             }
 
             Spacer(minLength: 0)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("本地时间")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.pick(zh: "本地时间", en: "Local Time", ja: "ローカル時刻", ko: "로컬 시간", es: "Hora local"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                 Text(ts.localFormatted)
-                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 19, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.primary)
             }
 
-            VStack(spacing: 5) {
-                timestampCopyRow(label: "本地", value: ts.localFormatted)
+            VStack(spacing: 4.5) {
+                timestampCopyRow(
+                    label: L10n.pick(zh: "本地", en: "Local", ja: "ローカル", ko: "로컬", es: "Local"),
+                    value: ts.localFormatted
+                )
                 timestampCopyRow(label: "ISO", value: ts.iso8601UTC)
+                HStack(spacing: 5) {
+                    timestampCopyRow(
+                        label: L10n.pick(zh: "秒", en: "Sec", ja: "秒", ko: "초", es: "Seg"),
+                        value: secString
+                    )
+                    timestampCopyRow(
+                        label: L10n.pick(zh: "毫秒", en: "ms", ja: "ms", ko: "ms", es: "ms"),
+                        value: msString
+                    )
+                }
             }
 
             Spacer(minLength: 0)
@@ -841,21 +1160,23 @@ private struct AnalyzedTextPeekView: View {
         Button {
             appState.pasteCustomText(value, label: label)
         } label: {
-            HStack {
+            HStack(spacing: 5) {
                 Text(label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, alignment: .leading)
+                    .lineLimit(1)
                 Text(value)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.primary.opacity(0.9))
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 2)
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary.opacity(0.6))
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary.opacity(0.55))
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
             .background(
                 Color.primary.opacity(isDark ? 0.07 : 0.04),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -866,10 +1187,37 @@ private struct AnalyzedTextPeekView: View {
 
     private func csvTableCard(_ table: CSVTablePreview) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            HStack(spacing: 5) {
                 semanticPill(table.delimiterName, tint: .green)
+
+                Button {
+                    appState.pasteCustomText(table.toMarkdownTable(), label: "Markdown")
+                } label: {
+                    Text(L10n.pick(zh: "转 MD", en: "Markdown", ja: "MD 変換", ko: "MD 변환", es: "Markdown"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+
+                if let json = table.toJSONString() {
+                    Button {
+                        appState.pasteCustomText(json, label: "JSON")
+                    } label: {
+                        Text(L10n.pick(zh: "转 JSON", en: "JSON", ja: "JSON", ko: "JSON", es: "JSON"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary.opacity(0.9))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(Color.primary.opacity(isDark ? 0.09 : 0.055), in: Capsule())
+                    }
+                    .buttonStyle(TactileChipButtonStyle())
+                }
+
                 Spacer()
-                Text("\(table.headers.count) 列 · \(table.totalRowCount) 行")
+                Text("\(L10n.columnCount(table.headers.count)) · \(L10n.lineCount(table.totalRowCount))")
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary.opacity(0.78))
             }
@@ -894,13 +1242,21 @@ private struct AnalyzedTextPeekView: View {
                         HStack(spacing: 0) {
                             ForEach(0..<table.headers.count, id: \.self) { cIdx in
                                 let cell = cIdx < row.count ? row[cIdx] : ""
-                                Text(cell)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(.primary.opacity(0.84))
-                                    .lineLimit(1)
-                                    .frame(width: 92, alignment: .leading)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 4)
+                                Button {
+                                    guard !cell.isEmpty else { return }
+                                    let colName = cIdx < table.headers.count ? table.headers[cIdx] : "Cell"
+                                    appState.pasteCustomText(cell, label: colName)
+                                } label: {
+                                    Text(cell)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.primary.opacity(0.84))
+                                        .lineLimit(1)
+                                        .frame(width: 92, alignment: .leading)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 4)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .background(rIdx.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(isDark ? 0.04 : 0.025))
@@ -920,7 +1276,13 @@ private struct AnalyzedTextPeekView: View {
             HStack {
                 semanticPill(title, tint: .teal)
                 Spacer()
-                Text("\(pairs.count) 项")
+                Text(L10n.pick(
+                    zh: "\(L10n.shortItemCount(pairs.count)) · 点击复制值",
+                    en: "\(L10n.shortItemCount(pairs.count)) · click to copy",
+                    ja: "\(L10n.shortItemCount(pairs.count)) · クリックでコピー",
+                    ko: "\(L10n.shortItemCount(pairs.count)) · 클릭하여 복사",
+                    es: "\(L10n.shortItemCount(pairs.count)) · clic para copiar"
+                ))
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary.opacity(0.75))
             }
@@ -928,24 +1290,33 @@ private struct AnalyzedTextPeekView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(pair.key)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Color.accentColor)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(pair.value)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.primary.opacity(0.86))
-                                .lineLimit(2)
-                                .multilineTextAlignment(.trailing)
+                        Button {
+                            appState.pasteCustomText(pair.value, label: pair.key)
+                        } label: {
+                            HStack(alignment: .top, spacing: 7) {
+                                Text(pair.key)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Color.accentColor)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(pair.value)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.primary.opacity(0.86))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary.opacity(0.48))
+                                    .padding(.top, 2)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Color.primary.opacity(isDark ? 0.06 : 0.035),
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            Color.primary.opacity(isDark ? 0.06 : 0.035),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
+                        .buttonStyle(TactileChipButtonStyle())
                     }
                 }
             }
@@ -1013,14 +1384,18 @@ private struct AnalyzedTextPeekView: View {
 // MARK: - Universal Single-File Rich Peek (Video Player, Live Office/QL, Live PDF, Animated GIF, ZIP, Code)
 
 private struct SingleFileRichPeekView: View {
+    let appState: AppState
     let itemID: UUID
     let path: String
+    let hasDetectedText: Bool
     let isDark: Bool
+    let languageRevision: Int
 
     @State private var preview: RichFilePreview?
+    @State private var zoomFullResImage: NSImage?
     @State private var isLiveViewSettled: Bool = false
-    @State private var highlightedFileCode: AttributedString?
     @State private var renderedFileMarkdown: AttributedString?
+    @State private var showFileMarkdownSource: Bool = false
     @State private var audioPlayer = MiniAudioPlayer.shared
     @State private var videoController = InlineVideoPlayerController.shared
 
@@ -1038,10 +1413,11 @@ private struct SingleFileRichPeekView: View {
         }
         .animation(.easeOut(duration: 0.14), value: resolved != nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: path) {
+        .task(id: "\(path)-\(languageRevision)") {
             isLiveViewSettled = false
-            highlightedFileCode = nil
+            zoomFullResImage = nil
             renderedFileMarkdown = nil
+            showFileMarkdownSource = false
 
             let loaded: RichFilePreview
             if let cached = FilePreviewService.shared.cachedRichPreview(forPath: path) {
@@ -1052,29 +1428,11 @@ private struct SingleFileRichPeekView: View {
             guard !Task.isCancelled else { return }
             preview = loaded
 
-            // Syntax highlight / Markdown render for text & code files off the main thread
-            if loaded.category == .textCode, let snippet = loaded.textSnippet {
-                if case .markdown = loaded.fileTextInsight {
-                    renderedFileMarkdown = CodeSyntaxHighlighter.renderMarkdownPreview(snippet, isDark: isDark)
-                } else if case .json(let pretty, _) = loaded.fileTextInsight {
-                    highlightedFileCode = await TextPreviewCache.shared.loadHighlightedFileSnippet(
-                        path: path,
-                        snippet: pretty,
-                        language: .json,
-                        isDark: isDark
-                    )
-                } else {
-                    let lang = loaded.fileCodeLanguage ?? {
-                        if case .code(let detected) = loaded.fileTextInsight { return detected }
-                        return .generic
-                    }()
-                    highlightedFileCode = await TextPreviewCache.shared.loadHighlightedFileSnippet(
-                        path: path,
-                        snippet: snippet,
-                        language: lang,
-                        isDark: isDark
-                    )
-                }
+            // Markdown render for Markdown files
+            if loaded.category == .textCode,
+               let snippet = loaded.textSnippet,
+               case .markdown = loaded.fileTextInsight {
+                renderedFileMarkdown = CodeSyntaxHighlighter.renderMarkdownPreview(snippet, isDark: isDark)
             }
 
             if !loaded.exists {
@@ -1146,57 +1504,67 @@ private struct SingleFileRichPeekView: View {
         }
     }
 
-    // MARK: - Live Inline Video Stage (AVPlayerLayer + Controls + Scrub)
+    // MARK: - Live Inline Video Stage (Zoomable/Draggable AVPlayerLayer + Speed + Frame Capture + Scrub)
 
     private func videoPlayerStage(info: RichFilePreview) -> some View {
         let isThisVideoActive = videoController.activePath == info.path && videoController.isReady
         let totalDur = videoController.duration > 0 ? videoController.duration : (info.durationSeconds ?? 0)
+        let rateLabel: String = {
+            let r = videoController.playbackRate
+            if abs(r - 1.0) < 0.05 { return "1×" }
+            if abs(r - 2.0) < 0.05 { return "2×" }
+            return String(format: "%.1f×", r)
+        }()
 
-        return ZStack {
-            // Instant cached poster frame (0ms flash-free display)
-            if let img = info.thumbnail {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Color.black.opacity(0.25))
-            }
+        return ZoomableMediaStage(
+            resetID: "video-\(info.path)",
+            allowRotate: false,
+            cornerRadius: 11,
+            enableDoubleClickZoomAt1x: true,
+            onSingleTapAt1x: info.isPlayableVideo ? {
+                if isThisVideoActive {
+                    videoController.togglePlayPause()
+                } else {
+                    videoController.activate(path: info.path)
+                }
+            } : nil
+        ) { transform in
+            ZStack {
+                // Instant cached poster frame (0ms flash-free display)
+                if let img = info.thumbnail {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .scaleEffect(transform.scale)
+                        .offset(transform.offset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Color.black.opacity(0.25)
+                }
 
-            // Live GPU-composited AVPlayerLayer fades in smoothly once settled & ready
-            if isThisVideoActive, let player = videoController.player {
-                InlineVideoLayerView(player: player)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                // Live GPU-composited AVPlayerLayer fades in smoothly once settled & ready
+                if isThisVideoActive, let player = videoController.player {
+                    InlineVideoLayerView(
+                        player: player,
+                        zoomScale: transform.scale,
+                        panOffset: transform.offset
+                    )
                     .transition(.opacity)
-            }
+                }
 
-            // Center tap to play/pause when playable
-            if info.isPlayableVideo {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if isThisVideoActive {
-                            videoController.togglePlayPause()
-                        } else {
-                            videoController.activate(path: info.path)
-                        }
-                    }
+                // Play indicator when paused or non-native codec
+                if !isThisVideoActive || !videoController.isPlaying {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .padding(13)
+                        .background(Color.black.opacity(0.45), in: Circle())
+                        .allowsHitTesting(false)
+                }
             }
-
-            // Play indicator when paused or non-native codec
-            if !isThisVideoActive || !videoController.isPlaying {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .padding(13)
-                    .background(Color.black.opacity(0.45), in: Circle())
-                    .allowsHitTesting(false)
-            }
+            .background(Color.black.opacity(0.18))
         }
-        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(alignment: .topTrailing) {
             if let w = info.pixelWidth, let h = info.pixelHeight {
                 floatingPillBadge("\(w)×\(h)")
@@ -1204,7 +1572,7 @@ private struct SingleFileRichPeekView: View {
         }
         .overlay(alignment: .bottom) {
             if info.isPlayableVideo {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button {
                         if isThisVideoActive {
                             videoController.togglePlayPause()
@@ -1215,7 +1583,7 @@ private struct SingleFileRichPeekView: View {
                         Image(systemName: (isThisVideoActive && videoController.isPlaying) ? "pause.fill" : "play.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 20, height: 20)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -1236,6 +1604,43 @@ private struct SingleFileRichPeekView: View {
                             .fixedSize()
                     }
 
+                    // Playback speed cycle (1× / 1.5× / 2× / 0.5×)
+                    Button {
+                        if isThisVideoActive {
+                            videoController.cyclePlaybackRate()
+                        }
+                    } label: {
+                        Text(rateLabel)
+                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(abs(videoController.playbackRate - 1.0) > 0.05 ? 1.0 : 0.78))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(abs(videoController.playbackRate - 1.0) > 0.05 ? 0.22 : 0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.pick(zh: "切换倍速", en: "Playback speed", ja: "再生速度を切り替え", ko: "재생 속도 전환", es: "Velocidad de reproducción"))
+
+                    // Capture current video frame as PNG image
+                    Button {
+                        Task { @MainActor in
+                            if let png = await videoController.captureCurrentFramePNG() {
+                                appState.pasteConvertedImage(
+                                    data: png,
+                                    isSVG: false,
+                                    label: L10n.pick(zh: "视频帧", en: "Video Frame", ja: "動画フレーム", ko: "비디오 프레임", es: "Fotograma")
+                                )
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "camera")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .frame(width: 20, height: 20)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.pick(zh: "截取当前画面为图片", en: "Capture current frame as image", ja: "現在のフレームを画像として取得", ko: "현재 프레임을 이미지로 캡처", es: "Capturar fotograma como imagen"))
+
                     Button {
                         if isThisVideoActive {
                             videoController.toggleMute()
@@ -1244,21 +1649,25 @@ private struct SingleFileRichPeekView: View {
                         Image(systemName: videoController.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(videoController.isMuted ? 0.78 : 1.0))
-                            .frame(width: 22, height: 22)
+                            .frame(width: 20, height: 20)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(videoController.isMuted ? "开启声音" : "静音")
+                    .help(
+                        videoController.isMuted
+                            ? L10n.pick(zh: "开启声音", en: "Unmute", ja: "ミュート解除", ko: "음소거 해제", es: "Activar sonido")
+                            : L10n.pick(zh: "静音", en: "Mute", ja: "ミュート", ko: "음소거", es: "Silenciar")
+                    )
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
                 .background(.ultraThinMaterial, in: Capsule())
                 .environment(\.colorScheme, .dark)
                 .padding(7)
             } else {
                 let parts = [
                     info.durationSeconds.map(FilePreviewService.formatDuration),
-                    "⌘O 系统播放"
+                    L10n.pick(zh: "⌘O 系统播放", en: "⌘O Open", ja: "⌘O 再生", ko: "⌘O 열기", es: "⌘O Abrir")
                 ].compactMap { $0 }.joined(separator: " · ")
                 floatingPillBadge(parts)
             }
@@ -1337,27 +1746,82 @@ private struct SingleFileRichPeekView: View {
             }
 
             if let pages = info.pageCount {
-                floatingPillBadge("PDF · 共 \(pages) 页")
+                floatingPillBadge(L10n.pick(
+                    zh: "PDF · 共 \(pages) 页",
+                    en: "PDF · \(pages) \(pages == 1 ? "page" : "pages")",
+                    ja: "PDF · 全 \(pages) ページ",
+                    ko: "PDF · 총 \(pages)페이지",
+                    es: "PDF · \(pages) \(pages == 1 ? "página" : "páginas")"
+                ))
             }
         }
         .animation(.easeOut(duration: 0.16), value: isLiveViewSettled)
     }
 
-    // MARK: - Image & Animated GIF Stage
+    // MARK: - Image & Animated GIF Stage (Zoomable, Pannable, Rotatable + Live Text at 1×)
 
     private func imageFileStage(info: RichFilePreview) -> some View {
         ZStack(alignment: .bottomTrailing) {
             if info.isAnimatedImage && isLiveViewSettled {
-                AnimatedImageNSView(path: info.path)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZoomableMediaStage(
+                    resetID: "anim-\(info.path)",
+                    allowRotate: true,
+                    cornerRadius: 10,
+                    enableDoubleClickZoomAt1x: true
+                ) { transform in
+                    AnimatedImageNSView(
+                        path: info.path,
+                        zoomScale: transform.scale,
+                        panOffset: transform.offset,
+                        quarterTurns: transform.quarterTurns
+                    )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let img = info.thumbnail {
-                LiveTextImageView(
-                    itemID: itemID,
-                    cacheKey: "file-\(info.path)",
-                    image: img
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                ZoomableMediaStage(
+                    resetID: "imgfile-\(info.path)",
+                    allowRotate: true,
+                    cornerRadius: 10,
+                    enableDoubleClickZoomAt1x: !hasDetectedText
+                ) { transform in
+                    let displayImg = (transform.isZoomed ? zoomFullResImage : nil) ?? img
+                    Group {
+                        if transform.isTransformed {
+                            Image(nsImage: displayImg)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
+                                .scaleEffect(transform.scale)
+                                .offset(transform.offset)
+                        } else {
+                            LiveTextImageView(
+                                itemID: itemID,
+                                cacheKey: "file-\(info.path)",
+                                image: img
+                            )
+                        }
+                    }
+                    .task(id: transform.isZoomed) {
+                        guard transform.isZoomed, zoomFullResImage == nil else { return }
+                        let targetPath = info.path
+                        let loaded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                            let url = URL(fileURLWithPath: targetPath)
+                            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                            let opts: [CFString: Any] = [
+                                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                kCGImageSourceThumbnailMaxPixelSize: 2800,
+                                kCGImageSourceCreateThumbnailWithTransform: true
+                            ]
+                            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+                                ?? CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+                            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                        }.value
+                        if !Task.isCancelled, let loaded {
+                            zoomFullResImage = loaded
+                        }
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 genericFileCard(info: info)
@@ -1366,7 +1830,8 @@ private struct SingleFileRichPeekView: View {
             let dims = (info.pixelWidth != nil && info.pixelHeight != nil)
                 ? "\(info.pixelWidth!) × \(info.pixelHeight!)"
                 : nil
-            let badge = [info.isAnimatedImage ? "动图" : nil, dims].compactMap { $0 }.joined(separator: " · ")
+            let animTag = L10n.pick(zh: "动图", en: "Animated", ja: "アニメ", ko: "애니메이션", es: "Animado")
+            let badge = [info.isAnimatedImage ? animTag : nil, dims].compactMap { $0 }.joined(separator: " · ")
             if !badge.isEmpty {
                 floatingPillBadge(badge)
             }
@@ -1388,7 +1853,26 @@ private struct SingleFileRichPeekView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    semanticPill(info.detailedBadge, tint: .blue)
+
+                    if case .markdown = info.fileTextInsight {
+                        HStack(spacing: 1) {
+                            fileSegmentButton(
+                                title: L10n.pick(zh: "渲染", en: "Preview", ja: "表示", ko: "미리보기", es: "Vista"),
+                                active: !showFileMarkdownSource
+                            ) {
+                                withAnimation(.easeOut(duration: 0.14)) { showFileMarkdownSource = false }
+                            }
+                            fileSegmentButton(
+                                title: L10n.pick(zh: "源码", en: "Source", ja: "原文", ko: "원본", es: "Código"),
+                                active: showFileMarkdownSource
+                            ) {
+                                withAnimation(.easeOut(duration: 0.14)) { showFileMarkdownSource = true }
+                            }
+                        }
+                        .padding(2)
+                        .background(Color.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                    }
+
                     if info.fileSize > 0 {
                         Text(ByteCountFormatter.string(fromByteCount: info.fileSize, countStyle: .file))
                             .font(.system(size: 10).monospacedDigit())
@@ -1414,12 +1898,21 @@ private struct SingleFileRichPeekView: View {
                             ForEach(Array(table.rows.enumerated()), id: \.offset) { rIdx, row in
                                 HStack(spacing: 0) {
                                     ForEach(0..<table.headers.count, id: \.self) { cIdx in
-                                        Text(cIdx < row.count ? row[cIdx] : "")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .lineLimit(1)
-                                            .frame(width: 92, alignment: .leading)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 4)
+                                        let cell = cIdx < row.count ? row[cIdx] : ""
+                                        Button {
+                                            guard !cell.isEmpty else { return }
+                                            let col = cIdx < table.headers.count ? table.headers[cIdx] : "Cell"
+                                            appState.pasteCustomText(cell, label: col)
+                                        } label: {
+                                            Text(cell)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .lineLimit(1)
+                                                .frame(width: 92, alignment: .leading)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 4)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                                 .background(rIdx.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(isDark ? 0.04 : 0.025))
@@ -1431,7 +1924,7 @@ private struct SingleFileRichPeekView: View {
                         Color.primary.opacity(isDark ? 0.055 : 0.03),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                     )
-                } else if case .markdown = info.fileTextInsight, let renderedFileMarkdown {
+                } else if case .markdown = info.fileTextInsight, !showFileMarkdownSource, let renderedFileMarkdown {
                     ScrollView {
                         Text(renderedFileMarkdown)
                             .lineSpacing(4)
@@ -1443,29 +1936,48 @@ private struct SingleFileRichPeekView: View {
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                     )
                 } else {
-                    ScrollView([.vertical, .horizontal]) {
-                        Group {
-                            if let highlightedFileCode {
-                                Text(highlightedFileCode)
-                            } else {
-                                Text(snippet)
-                                    .foregroundStyle(.primary.opacity(0.90))
-                            }
-                        }
-                        .font(.system(size: 11, design: .monospaced))
-                        .lineSpacing(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                    }
-                    .background(
-                        Color.primary.opacity(isDark ? 0.06 : 0.035),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    let resolvedLang: CodeLanguage = {
+                        if case .json = info.fileTextInsight { return .json }
+                        if let extLang = info.fileCodeLanguage { return extLang }
+                        if case .code(let detected) = info.fileTextInsight { return detected }
+                        return .generic
+                    }()
+                    let prettyJSON: String? = {
+                        if case .json(let pretty, _) = info.fileTextInsight { return pretty }
+                        return nil
+                    }()
+                    InteractiveCodeView(
+                        appState: appState,
+                        itemID: itemID,
+                        badge: info.detailedBadge,
+                        tint: .blue,
+                        language: resolvedLang,
+                        rawSource: snippet,
+                        defaultPrettySource: prettyJSON,
+                        isDark: isDark
                     )
                 }
             }
         } else {
             genericFileCard(info: info)
         }
+    }
+
+    private func fileSegmentButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.8))
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(
+                    active
+                        ? (isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
+                        : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Audio / Folder / Archive / Generic Cards
@@ -1538,7 +2050,11 @@ private struct SingleFileRichPeekView: View {
                 HStack(spacing: 6) {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 11))
-                    Text(playing ? "暂停试听" : "轻声试听")
+                    Text(
+                        playing
+                            ? L10n.pick(zh: "暂停试听", en: "Pause", ja: "一時停止", ko: "일시 정지", es: "Pausar")
+                            : L10n.pick(zh: "轻声试听", en: "Preview Audio", ja: "試聴する", ko: "미리 듣기", es: "Escuchar")
+                    )
                         .font(.system(size: 12, weight: .medium))
                 }
                 .padding(.horizontal, 14)
@@ -1562,7 +2078,13 @@ private struct SingleFileRichPeekView: View {
                     Text(URL(fileURLWithPath: info.path).lastPathComponent)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
-                    Text("文件夹 · 共 \(info.folderTotalCount) 个项目")
+                    Text(L10n.pick(
+                        zh: "文件夹 · 共 \(info.folderTotalCount) 个项目",
+                        en: "Folder · \(L10n.itemCount(info.folderTotalCount))",
+                        ja: "フォルダ · 全 \(info.folderTotalCount) 項目",
+                        ko: "폴더 · 총 \(info.folderTotalCount)개 항목",
+                        es: "Carpeta · \(L10n.itemCount(info.folderTotalCount))"
+                    ))
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.secondary.opacity(0.8))
                 }
@@ -1570,7 +2092,7 @@ private struct SingleFileRichPeekView: View {
             }
 
             if info.folderEntries.isEmpty {
-                Text("空文件夹")
+                Text(L10n.pick(zh: "空文件夹", en: "Empty Folder", ja: "空のフォルダ", ko: "빈 폴더", es: "Carpeta vacía"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary.opacity(0.75))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1591,7 +2113,14 @@ private struct SingleFileRichPeekView: View {
                             .padding(.vertical, 1.5)
                         }
                         if info.folderTotalCount > info.folderEntries.count {
-                            Text("还有 \(info.folderTotalCount - info.folderEntries.count) 个项目…")
+                            let more = info.folderTotalCount - info.folderEntries.count
+                            Text(L10n.pick(
+                                zh: "还有 \(more) 个项目…",
+                                en: "\(more) more items…",
+                                ja: "他 \(more) 項目…",
+                                ko: "\(more)개 항목 더 있음…",
+                                es: "\(more) elementos más…"
+                            ))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary.opacity(0.65))
                                 .padding(.top, 2)
@@ -1620,9 +2149,21 @@ private struct SingleFileRichPeekView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                     let meta = [
-                        "共 \(info.archiveTotalCount) 项",
+                        L10n.pick(
+                            zh: "共 \(info.archiveTotalCount) 项",
+                            en: L10n.itemCount(info.archiveTotalCount),
+                            ja: "全 \(info.archiveTotalCount) 項目",
+                            ko: "총 \(info.archiveTotalCount)개",
+                            es: L10n.itemCount(info.archiveTotalCount)
+                        ),
                         compressedStr.isEmpty ? nil : compressedStr,
-                        uncompressedStr.isEmpty ? nil : "解压 \(uncompressedStr)"
+                        uncompressedStr.isEmpty ? nil : L10n.pick(
+                            zh: "解压 \(uncompressedStr)",
+                            en: "Unpacked \(uncompressedStr)",
+                            ja: "展開後 \(uncompressedStr)",
+                            ko: "압축 해제 \(uncompressedStr)",
+                            es: "Descomprimido \(uncompressedStr)"
+                        )
                     ].compactMap { $0 }.joined(separator: " · ")
                     Text(meta)
                         .font(.system(size: 10.5).monospacedDigit())
@@ -1654,7 +2195,14 @@ private struct SingleFileRichPeekView: View {
                         .padding(.vertical, 1.5)
                     }
                     if info.archiveTotalCount > info.archiveEntries.count {
-                        Text("还有 \(info.archiveTotalCount - info.archiveEntries.count) 个文件…")
+                        let more = info.archiveTotalCount - info.archiveEntries.count
+                        Text(L10n.pick(
+                            zh: "还有 \(more) 个文件…",
+                            en: "\(more) more files…",
+                            ja: "他 \(more) ファイル…",
+                            ko: "\(more)개 파일 더 있음…",
+                            es: "\(more) archivos más…"
+                        ))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary.opacity(0.65))
                             .padding(.top, 2)
@@ -1703,7 +2251,8 @@ private struct SingleFileRichPeekView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
 
-                let meta = [info.exists ? nil : "文件已移动或删除", ext.isEmpty ? nil : ext, sizeText]
+                let missingText = L10n.pick(zh: "文件已移动或删除", en: "File moved or deleted", ja: "ファイルが移動または削除されました", ko: "파일이 이동되었거나 삭제됨", es: "Archivo movido o eliminado")
+                let meta = [info.exists ? nil : missingText, ext.isEmpty ? nil : ext, sizeText]
                     .compactMap { $0 }
                     .joined(separator: " · ")
                 if !meta.isEmpty {
@@ -1751,9 +2300,11 @@ private struct SingleFileRichPeekView: View {
 
 // MARK: - Native Live AppKit Preview Bridges (AVPlayerLayer, QLPreviewView, PDFView, Animated NSImageView)
 
-/// Zero-overhead GPU-composited AVPlayerLayer bridge for smooth inline video playback.
+/// Zero-overhead GPU-composited AVPlayerLayer bridge with live zoom & drag-pan transform support.
 private final class PlayerLayerHostView: NSView {
     let playerLayer = AVPlayerLayer()
+    var zoomScale: CGFloat = 1.0
+    var panOffset: CGSize = .zero
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1768,25 +2319,46 @@ private final class PlayerLayerHostView: NSView {
 
     override func layout() {
         super.layout()
+        applyTransform()
+    }
+
+    func applyTransform() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        playerLayer.transform = CATransform3DIdentity
         playerLayer.frame = bounds
+        if zoomScale > 1.001 || panOffset != .zero {
+            var t = CATransform3DIdentity
+            // AppKit NSView layer Y increases upward, while SwiftUI offset.height increases downward
+            t = CATransform3DTranslate(t, panOffset.width, -panOffset.height, 0)
+            t = CATransform3DScale(t, zoomScale, zoomScale, 1.0)
+            playerLayer.transform = t
+        }
         CATransaction.commit()
     }
 }
 
 private struct InlineVideoLayerView: NSViewRepresentable {
     let player: AVPlayer
+    var zoomScale: CGFloat = 1.0
+    var panOffset: CGSize = .zero
 
     func makeNSView(context: Context) -> PlayerLayerHostView {
         let view = PlayerLayerHostView()
         view.playerLayer.player = player
+        view.zoomScale = zoomScale
+        view.panOffset = panOffset
         return view
     }
 
     func updateNSView(_ nsView: PlayerLayerHostView, context: Context) {
         if nsView.playerLayer.player !== player {
             nsView.playerLayer.player = player
+        }
+        if nsView.zoomScale != zoomScale || nsView.panOffset != panOffset {
+            nsView.zoomScale = zoomScale
+            nsView.panOffset = panOffset
+            nsView.applyTransform()
         }
     }
 
@@ -1881,26 +2453,84 @@ private struct LivePDFPreviewView: NSViewRepresentable {
     }
 }
 
-/// Animated GIF / WebP NSImageView bridge.
+/// Animated GIF / WebP NSImageView bridge with smooth GPU zoom, pan, and 90° rotation.
+private final class AnimatedImageContainerNSView: NSView {
+    let imageView = NSImageView()
+    var zoomScale: CGFloat = 1.0
+    var panOffset: CGSize = .zero
+    var quarterTurns: Int = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerRadius = 10
+
+        imageView.wantsLayer = true
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+        imageView.animates = true
+        imageView.canDrawSubviewsIntoLayer = true
+        addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        applyTransform()
+    }
+
+    func applyTransform() {
+        imageView.frame = bounds
+        guard let ivLayer = imageView.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let w = bounds.width
+        let h = bounds.height
+        let cx = w * 0.5
+        let cy = h * 0.5
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx + panOffset.width, cy - panOffset.height, 0)
+        t = CATransform3DScale(t, zoomScale, zoomScale, 1.0)
+        if quarterTurns % 4 != 0 {
+            let radians = -CGFloat(quarterTurns) * (.pi / 2.0)
+            t = CATransform3DRotate(t, radians, 0, 0, 1)
+        }
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        ivLayer.transform = t
+        CATransaction.commit()
+    }
+}
+
 private struct AnimatedImageNSView: NSViewRepresentable {
     let path: String
+    var zoomScale: CGFloat = 1.0
+    var panOffset: CGSize = .zero
+    var quarterTurns: Int = 0
 
-    func makeNSView(context: Context) -> NSImageView {
-        let iv = NSImageView()
-        iv.imageScaling = .scaleProportionallyUpOrDown
-        iv.animates = true
-        iv.canDrawSubviewsIntoLayer = true
-        iv.image = NSImage(contentsOfFile: path)
-        return iv
+    func makeNSView(context: Context) -> AnimatedImageContainerNSView {
+        let container = AnimatedImageContainerNSView()
+        container.imageView.image = NSImage(contentsOfFile: path)
+        container.zoomScale = zoomScale
+        container.panOffset = panOffset
+        container.quarterTurns = quarterTurns
+        return container
     }
 
-    func updateNSView(_ nsView: NSImageView, context: Context) {
-        nsView.animates = true
+    func updateNSView(_ nsView: AnimatedImageContainerNSView, context: Context) {
+        nsView.imageView.animates = true
+        if nsView.zoomScale != zoomScale || nsView.panOffset != panOffset || nsView.quarterTurns != quarterTurns {
+            nsView.zoomScale = zoomScale
+            nsView.panOffset = panOffset
+            nsView.quarterTurns = quarterTurns
+            nsView.applyTransform()
+        }
     }
 
-    static func dismantleNSView(_ nsView: NSImageView, coordinator: ()) {
-        nsView.animates = false
-        nsView.image = nil
+    static func dismantleNSView(_ nsView: AnimatedImageContainerNSView, coordinator: ()) {
+        nsView.imageView.animates = false
+        nsView.imageView.image = nil
     }
 }
 
@@ -1945,7 +2575,16 @@ private struct MultiFilePeekView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                semanticPill("多文件 · \(paths.count) 项", tint: .blue)
+                semanticPill(
+                    L10n.pick(
+                        zh: "多文件 · \(paths.count) 项",
+                        en: "Multiple Files · \(paths.count)",
+                        ja: "複数ファイル · \(paths.count) 件",
+                        ko: "다중 파일 · \(paths.count)개",
+                        es: "Varios archivos · \(paths.count)"
+                    ),
+                    tint: .blue
+                )
                 Spacer()
             }
 
@@ -1986,7 +2625,7 @@ private struct AsyncMultiFileRow: View {
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                     if !exists {
-                        Text("已移动")
+                        Text(L10n.pick(zh: "已移动", en: "Moved", ja: "移動済み", ko: "이동됨", es: "Movido"))
                             .font(.system(size: 9.5))
                             .foregroundStyle(.orange)
                     }
@@ -2031,29 +2670,8 @@ private func floatingPillBadge(_ text: String) -> some View {
 }
 
 enum RelativeTimeFormatter {
-    private static let timeOnlyFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        return df
-    }()
-
-    private static let dateTimeFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "M月d日 HH:mm"
-        return df
-    }()
-
     static func shortString(for date: Date, now: Date = Date()) -> String {
-        let elapsed = max(0, now.timeIntervalSince(date))
-        if elapsed < 15 { return "刚刚" }
-        if elapsed < 60 { return "\(Int(elapsed))秒前" }
-        if elapsed < 3600 { return "\(Int(elapsed / 60))分钟前" }
-        if elapsed < 86_400 { return "\(Int(elapsed / 3600))小时前" }
-        let cal = Calendar.current
-        if cal.isDateInYesterday(date) {
-            return "昨天 \(timeOnlyFormatter.string(from: date))"
-        }
-        return dateTimeFormatter.string(from: date)
+        L10n.relativeTime(for: date, now: now)
     }
 }
 
@@ -2061,8 +2679,10 @@ private struct AsyncBlobPreviewStage: View {
     let itemID: UUID
     let fullKey: String?
     let thumbKey: String?
+    let hasDetectedText: Bool
     let blobs: BlobStorage
     @State private var fullImage: NSImage?
+    @State private var ultraResImage: NSImage?
 
     var body: some View {
         let highRes = fullImage ?? AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960)
@@ -2070,12 +2690,42 @@ private struct AsyncBlobPreviewStage: View {
 
         ZStack {
             if let highRes {
-                LiveTextImageView(
-                    itemID: itemID,
-                    cacheKey: "blob-hi-\(fullKey ?? thumbKey ?? itemID.uuidString)",
-                    image: highRes
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                ZoomableMediaStage(
+                    resetID: "blob-\(itemID.uuidString)",
+                    allowRotate: true,
+                    cornerRadius: 10,
+                    enableDoubleClickZoomAt1x: !hasDetectedText
+                ) { transform in
+                    let displayImg = (transform.isZoomed ? ultraResImage : nil) ?? highRes
+                    Group {
+                        if transform.isTransformed {
+                            Image(nsImage: displayImg)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
+                                .scaleEffect(transform.scale)
+                                .offset(transform.offset)
+                        } else {
+                            LiveTextImageView(
+                                itemID: itemID,
+                                cacheKey: "blob-hi-\(fullKey ?? thumbKey ?? itemID.uuidString)",
+                                image: highRes
+                            )
+                        }
+                    }
+                    .task(id: transform.isZoomed) {
+                        guard transform.isZoomed, ultraResImage == nil else { return }
+                        let loaded = await AssetCache.shared.loadBlobImageAsync(
+                            forKey: fullKey ?? thumbKey,
+                            blobs: blobs,
+                            maxPixels: 2800
+                        )
+                        if !Task.isCancelled, let loaded {
+                            ultraResImage = loaded
+                        }
+                    }
+                }
             } else if let thumbFallback {
                 Image(nsImage: thumbFallback)
                     .resizable()
@@ -2090,6 +2740,7 @@ private struct AsyncBlobPreviewStage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: fullKey) {
+            ultraResImage = nil
             if let cached = AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960) {
                 fullImage = cached
                 return

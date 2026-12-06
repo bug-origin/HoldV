@@ -3,18 +3,34 @@ import Foundation
 import HoldVCore
 import SwiftUI
 
+/// Decoded image payload extracted from Data-URI, raw Base64, or inline SVG text.
+struct InlineImagePreviewPayload {
+    let sourceKind: InlineImageSourceKind
+    let formatName: String
+    let fileExtension: String
+    let rawData: Data
+    let image: NSImage
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let isSVG: Bool
+}
+
 /// Pre-analyzed, cached preview payload for text, code, JSON, Markdown, CSV, JWT, timestamps,
-/// SVG, Data-URI images, and rich text — computed 100% off the main thread so Quick Peek stays locked at 120Hz.
+/// SVG, Data-URI / raw Base64 images, Base64 text, and rich text — computed 100% off the main thread
+/// so Quick Peek stays locked at 120Hz.
 struct AnalyzedTextPreview {
     let insight: TextInsight
     let highlightedCode: AttributedString?
+    let secondaryHighlightedCode: AttributedString?
     let renderedMarkdown: AttributedString?
-    let inlineImage: NSImage?
-    let isSVGImage: Bool
+    let inlineImagePayload: InlineImagePreviewPayload?
     let rtfAttributed: NSAttributedString?
     let truncatedCharCount: Int
     let wordCount: Int
     let lineCount: Int
+
+    var inlineImage: NSImage? { inlineImagePayload?.image }
+    var isSVGImage: Bool { inlineImagePayload?.isSVG ?? false }
 }
 
 final class TextPreviewCache {
@@ -58,11 +74,28 @@ final class TextPreviewCache {
             isDark: isDark
         )
 
-        let inlineImage: NSImage? = if let imgData = raw.inlineImageData {
-            NSImage(data: imgData)
-        } else {
-            nil
-        }
+        let inlinePayload: InlineImagePreviewPayload? = {
+            guard let detected = raw.detectedInlineImage,
+                  let nsImage = NSImage(data: detected.data) else {
+                return nil
+            }
+            var pxW = Int(nsImage.size.width.rounded())
+            var pxH = Int(nsImage.size.height.rounded())
+            if let rep = nsImage.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+                pxW = rep.pixelsWide
+                pxH = rep.pixelsHigh
+            }
+            return InlineImagePreviewPayload(
+                sourceKind: detected.kind,
+                formatName: detected.formatName,
+                fileExtension: detected.fileExtension,
+                rawData: detected.data,
+                image: nsImage,
+                pixelWidth: max(0, pxW),
+                pixelHeight: max(0, pxH),
+                isSVG: detected.isSVG
+            )
+        }()
 
         let rtfAttr: NSAttributedString? = if let rtfData = raw.rtfData {
             NSAttributedString(rtf: rtfData, documentAttributes: nil)
@@ -73,9 +106,9 @@ final class TextPreviewCache {
         let result = AnalyzedTextPreview(
             insight: raw.insight,
             highlightedCode: raw.highlightedCode,
+            secondaryHighlightedCode: raw.secondaryHighlightedCode,
             renderedMarkdown: raw.renderedMarkdown,
-            inlineImage: inlineImage,
-            isSVGImage: raw.isSVGImage,
+            inlineImagePayload: inlinePayload,
             rtfAttributed: rtfAttr,
             truncatedCharCount: raw.truncatedCharCount,
             wordCount: raw.wordCount,
@@ -118,16 +151,16 @@ nonisolated private enum BackgroundTextAnalyzer {
     struct RawAnalysisResult: Sendable {
         let insight: TextInsight
         let highlightedCode: AttributedString?
+        let secondaryHighlightedCode: AttributedString?
         let renderedMarkdown: AttributedString?
-        let inlineImageData: Data?
-        let isSVGImage: Bool
+        let detectedInlineImage: DetectedInlineImage?
         let rtfData: Data?
         let truncatedCharCount: Int
         let wordCount: Int
         let lineCount: Int
     }
 
-    private static let maxHighlightChars = 4096
+    private static let maxHighlightChars = 6144
 
     @concurrent
     static func analyze(
@@ -139,38 +172,24 @@ nonisolated private enum BackgroundTextAnalyzer {
         let lineCount = max(1, plainText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count)
         let wordCount = plainText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
 
-        // 1. Data-URI image check (off main thread!)
-        let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (kind == .text || kind == .code || kind == .link),
-           trimmed.hasPrefix("data:image/"),
-           let range = trimmed.range(of: ";base64,") {
-            let base64 = String(trimmed[range.upperBound...])
-            if let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) {
-                return RawAnalysisResult(
-                    insight: .plain,
-                    highlightedCode: nil,
-                    renderedMarkdown: nil,
-                    inlineImageData: data,
-                    isSVGImage: false,
-                    rtfData: nil,
-                    truncatedCharCount: 0,
-                    wordCount: wordCount,
-                    lineCount: lineCount
+        // 1. Data-URI, Raw Base64, or Inline SVG image check (100% off main thread, even when copied with RTF styling!)
+        if (kind == .text || kind == .code || kind == .link || kind == .richText),
+           let detectedImage = Base64Inspector.detectInlineImage(in: plainText) {
+            let svgHighlight: AttributedString? = if detectedImage.isSVG {
+                CodeSyntaxHighlighter.highlight(
+                    boundedSlice(plainText, limit: maxHighlightChars).0,
+                    language: .xml,
+                    isDark: isDark
                 )
+            } else {
+                nil
             }
-        }
-
-        // 2. Inline SVG check
-        if (kind == .code || kind == .text),
-           trimmed.lowercased().hasPrefix("<svg"),
-           trimmed.lowercased().contains("</svg>"),
-           let svgData = trimmed.data(using: .utf8) {
             return RawAnalysisResult(
-                insight: .code(.xml),
-                highlightedCode: nil,
+                insight: detectedImage.isSVG ? .code(.xml) : .plain,
+                highlightedCode: svgHighlight,
+                secondaryHighlightedCode: nil,
                 renderedMarkdown: nil,
-                inlineImageData: svgData,
-                isSVGImage: true,
+                detectedInlineImage: detectedImage,
                 rtfData: nil,
                 truncatedCharCount: 0,
                 wordCount: wordCount,
@@ -178,14 +197,20 @@ nonisolated private enum BackgroundTextAnalyzer {
             )
         }
 
-        // 3. Rich Text RTF disk read (off main thread!)
+        // 2. Rich Text RTF disk read (off main thread!) — also detect embedded code/JSON (e.g. copied from Xcode/VS Code)
         if kind == .richText, let rtfURL, let data = try? Data(contentsOf: rtfURL) {
+            let embeddedCodeInsight: TextInsight = {
+                if let lang = TextSemanticAnalyzer.detectCodeLanguage(plainText) {
+                    return .code(lang)
+                }
+                return .plain
+            }()
             return RawAnalysisResult(
-                insight: .plain,
+                insight: embeddedCodeInsight,
                 highlightedCode: nil,
+                secondaryHighlightedCode: nil,
                 renderedMarkdown: nil,
-                inlineImageData: nil,
-                isSVGImage: false,
+                detectedInlineImage: nil,
                 rtfData: data,
                 truncatedCharCount: 0,
                 wordCount: wordCount,
@@ -193,10 +218,11 @@ nonisolated private enum BackgroundTextAnalyzer {
             )
         }
 
-        // 4. Deep semantic insight
+        // 3. Deep semantic insight
         let insight = TextSemanticAnalyzer.analyze(text: plainText, kind: kind)
 
         var highlighted: AttributedString?
+        var secondaryHighlighted: AttributedString?
         var renderedMarkdown: AttributedString?
         var truncated = 0
 
@@ -223,6 +249,22 @@ nonisolated private enum BackgroundTextAnalyzer {
 
         case .jwt(let jwt):
             highlighted = CodeSyntaxHighlighter.highlight(jwt.payloadJSON, language: .json, isDark: isDark)
+            secondaryHighlighted = CodeSyntaxHighlighter.highlight(jwt.headerJSON, language: .json, isDark: isDark)
+
+        case .base64Text(let decoded):
+            if let prettyJSON = CodeFormatter.format(decoded, language: .json) {
+                highlighted = CodeSyntaxHighlighter.highlight(
+                    boundedSlice(prettyJSON, limit: maxHighlightChars).0,
+                    language: .json,
+                    isDark: isDark
+                )
+            } else if let lang = TextSemanticAnalyzer.detectCodeLanguage(decoded) {
+                highlighted = CodeSyntaxHighlighter.highlight(
+                    boundedSlice(decoded, limit: maxHighlightChars).0,
+                    language: lang,
+                    isDark: isDark
+                )
+            }
 
         default:
             break
@@ -231,9 +273,9 @@ nonisolated private enum BackgroundTextAnalyzer {
         return RawAnalysisResult(
             insight: insight,
             highlightedCode: highlighted,
+            secondaryHighlightedCode: secondaryHighlighted,
             renderedMarkdown: renderedMarkdown,
-            inlineImageData: nil,
-            isSVGImage: false,
+            detectedInlineImage: nil,
             rtfData: nil,
             truncatedCharCount: truncated,
             wordCount: wordCount,
@@ -798,5 +840,35 @@ nonisolated enum CodeSyntaxHighlighter {
             return ["import", "export", "func", "function", "def", "class", "struct", "enum", "const",
                     "let", "var", "if", "else", "for", "while", "return", "async", "await", "true", "false", "null", "nil"]
         }
+    }
+
+    /// Splits a full syntax-highlighted `AttributedString` cleanly on newline boundaries while preserving
+    /// every token color across multi-line comments and strings (for foldable, line-numbered code views).
+    static func highlightLines(
+        _ source: String,
+        language: CodeLanguage,
+        isDark: Bool,
+        isLog: Bool = false
+    ) -> [AttributedString] {
+        let full = isLog
+            ? highlightLog(source, isDark: isDark)
+            : highlight(source, language: language, isDark: isDark)
+        var lines: [AttributedString] = []
+        let chars = full.characters
+        var lineStart = chars.startIndex
+        var idx = chars.startIndex
+
+        while idx < chars.endIndex {
+            let ch = chars[idx]
+            if ch == "\n" || ch == "\r\n" {
+                lines.append(AttributedString(full[lineStart..<idx]))
+                idx = chars.index(after: idx)
+                lineStart = idx
+            } else {
+                idx = chars.index(after: idx)
+            }
+        }
+        lines.append(AttributedString(full[lineStart..<chars.endIndex]))
+        return lines
     }
 }

@@ -83,14 +83,24 @@ final class CommandVInterceptor {
             return false
         }
 
-        let mask: CGEventMask =
+        let keyboardMask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
             | (1 << CGEventType.flagsChanged.rawValue)
+        // Raw type 29 (`kCGEventGesture`) carries trackpad pinch (`.magnify`) and two-finger tap (`.smartMagnify`),
+        // allowing HoldV's non-activating Quick Peek media stage to consume trackpad zoom gestures cleanly
+        // without accidentally zooming the active app underneath.
+        let combinedMask: CGEventMask = keyboardMask | (1 << 29)
 
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else {
                 return Unmanaged.passUnretained(event)
+            }
+            if type.rawValue == 29 {
+                let consumed = MainActor.assumeIsolated {
+                    MediaGestureRouter.shared.handleCGEventGesture(event)
+                }
+                return consumed ? nil : Unmanaged.passUnretained(event)
             }
             let snapshot = TapEventSnapshot(
                 typeRawValue: type.rawValue,
@@ -106,20 +116,36 @@ final class CommandVInterceptor {
             return passThrough ? Unmanaged.passUnretained(event) : nil
         }
 
-        guard let tap = CGEvent.tapCreate(
+        var capturedGestures = true
+        var tapOrNil = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: mask,
+            eventsOfInterest: combinedMask,
             callback: callback,
             userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else {
+        )
+        if tapOrNil == nil {
+            capturedGestures = false
+            tapOrNil = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: keyboardMask,
+                callback: callback,
+                userInfo: Unmanaged.passUnretained(self).toOpaque()
+            )
+        }
+
+        guard let tap = tapOrNil else {
+            MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
             logger.error("Failed to create CGEventTap for Command+V")
             return false
         }
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             CFMachPortInvalidate(tap)
+            MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
             return false
         }
 
@@ -129,12 +155,14 @@ final class CommandVInterceptor {
         self.eventTap = tap
         self.runLoopSource = source
         self.isRunning = true
-        logger.info("CommandVInterceptor started")
+        MediaGestureRouter.shared.isCGEventTapHandlingGestures = capturedGestures
+        logger.info("CommandVInterceptor started (gestures=\(capturedGestures, privacy: .public))")
         return true
     }
 
     func stop() {
         resetHoldState()
+        MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
             self.runLoopSource = nil
@@ -216,10 +244,18 @@ final class CommandVInterceptor {
             return true
         }
 
-        // Key is V: swallow key repeats while in any active state until V is released
+        // Key is V: swallow key repeats while in any active state until V is released.
+        // If a fresh non-repeat Cmd+V arrives while panel is already open for free browsing,
+        // clear any stale wait state so double-Cmd+V is always recognized cleanly.
         switch state {
-        case .pendingLongPress, .triggeredPopupWaitingVUp, .swallowingTrailingV:
+        case .pendingLongPress, .swallowingTrailingV:
             return false
+        case .triggeredPopupWaitingVUp:
+            if !snapshot.isRepeat && panelContextProvider() == .openFreeBrowsing {
+                state = .idle
+            } else {
+                return false
+            }
         case .idle:
             break
         }

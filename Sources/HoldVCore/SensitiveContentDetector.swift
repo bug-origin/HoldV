@@ -19,12 +19,12 @@ public enum SensitiveContentDetector {
     public static func safeUndoDescription(for item: ClipboardItem, maskSensitive: Bool) -> String {
         if maskSensitive && (item.kind == .text || item.kind == .code || item.kind == .richText),
            let detection = detect(in: item.plainText) {
-            return "已删除\(detection.label)"
+            return L10n.deletedSensitive(detection.label)
         }
         if let alias = item.customAlias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
-            return "已删除「\(alias)」"
+            return L10n.deletedNamed(alias)
         }
-        return "已删除「\(item.title)」"
+        return L10n.deletedNamed(item.title)
     }
 
     public static func detect(in raw: String) -> Detection? {
@@ -33,7 +33,7 @@ public enum SensitiveContentDetector {
 
         // 1. PEM private keys
         if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
-            return Detection(label: "私钥", maskedDisplay: "-----BEGIN PRIVATE KEY ••••••••-----")
+            return Detection(label: L10n.sensitivePrivateKey, maskedDisplay: "-----BEGIN PRIVATE KEY ••••••••-----")
         }
 
         // 2. Single-line tokens & API keys
@@ -112,7 +112,13 @@ public enum SensitiveContentDetector {
     private static func detectLabeledVerificationCode(_ text: String) -> Detection? {
         guard text.count <= 260 else { return nil }
 
-        let markers = ["验证码", "校验码", "动态码", "确认码", "登录码", "verification code", "security code", "one-time code", "otp"]
+        let markers = [
+            "验证码", "校验码", "动态码", "确认码", "登录码",
+            "verification code", "security code", "one-time code", "otp",
+            "認証コード", "確認コード", "ワンタイムパスワード",
+            "인증번호", "인증 코드", "보안 코드",
+            "código de verificación", "código de seguridad", "código de acceso"
+        ]
         let nonOTPPrefixes = ["尾号", "卡号", "账号", "手机号", "订单号", "流水号", "编号", "后四位", "后4位", "ending in", "last 4", "card", "order"]
         let nonOTPSuffixes = ["年", "元", "分钟", "小时", "秒", "天", "月", "日"]
 
@@ -181,7 +187,7 @@ public enum SensitiveContentDetector {
             let len = masked.distance(from: range.lowerBound, to: range.upperBound)
             masked.replaceSubrange(range, with: String(repeating: "•", count: len))
         }
-        return Detection(label: "验证码", maskedDisplay: masked)
+        return Detection(label: L10n.sensitiveVerificationCode, maskedDisplay: masked)
     }
 
     private static func maskToken(_ s: String, prefixKeep: Int, suffixKeep: Int) -> String {

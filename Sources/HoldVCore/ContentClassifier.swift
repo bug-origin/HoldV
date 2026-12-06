@@ -53,12 +53,7 @@ public enum ContentClassifier {
     }
 
     public static func makeTitle(forFiles paths: [String]) -> String {
-        guard let first = paths.first else { return "空文件" }
-        let firstName = URL(fileURLWithPath: first).lastPathComponent
-        if paths.count == 1 {
-            return firstName
-        }
-        return "\(firstName) 等 \(paths.count) 个项目"
+        L10n.filesTitle(paths: paths)
     }
 
     public static func parseURL(_ raw: String) -> URL? {

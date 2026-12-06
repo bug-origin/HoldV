@@ -3,6 +3,8 @@ import Foundation
 /// Execution plan for single or repeat paste/copy actions, ensuring user feedback always matches
 /// what was actually written or pasted for the item's format and current permissions.
 public struct RepeatPastePlan: Equatable, Sendable {
+    public static let maxRepeatCount: Int = 999
+
     public let requestedCount: Int
     /// Number of concatenated plain-text copies to write onto NSPasteboard (`> 1` only when
     /// not auto-pasting via synthetic Cmd+V and the format supports plain-text repetition).
@@ -14,6 +16,15 @@ public struct RepeatPastePlan: Equatable, Sendable {
     /// True if user asked for `> 1` copies but the format cannot represent multiple copies on
     /// the pasteboard without synthetic auto-paste, so it cleanly fell back to 1 copy.
     public let downgradedFromRepeat: Bool
+
+    /// Adaptive keystroke pacing so small batches stay conservative while large batches (e.g. 100×) finish briskly.
+    public static func intervalNanoseconds(for repeatCount: Int) -> UInt64 {
+        switch repeatCount {
+        case ...15: 42_000_000
+        case 16...50: 28_000_000
+        default: 20_000_000
+        }
+    }
 
     public static func supportsRepeat(
         kind: ContentKind,
@@ -46,7 +57,7 @@ public struct RepeatPastePlan: Equatable, Sendable {
         autoPasteEnabled: Bool,
         accessibilityTrusted: Bool
     ) -> RepeatPastePlan {
-        let clamped = min(max(requestedCount, 1), 50)
+        let clamped = min(max(requestedCount, 1), Self.maxRepeatCount)
         let willSynthesizePaste = !copyOnly && autoPasteEnabled && accessibilityTrusted
 
         if willSynthesizePaste {
@@ -128,7 +139,7 @@ public final class RepeatPasteScheduler {
         cancel()
 
         let token = generation
-        let clamped = min(max(repeatCount, 1), 50)
+        let clamped = min(max(repeatCount, 1), RepeatPastePlan.maxRepeatCount)
 
         activeTask = Task { [weak self] in
             defer {
@@ -155,6 +166,78 @@ public final class RepeatPasteScheduler {
                 }
             }
         }
+    }
+}
+
+/// Adaptive top-3 repeat-count recommender that starts with `[5, 10, 100]` and gradually
+/// evolves toward the user's most frequently & recently entered values using exponential decay.
+/// Always yields exactly 3 distinct values `>= 2`, sorted ascending for effortless visual scanning.
+public struct RepeatCountRecommender: Codable, Equatable, Sendable {
+    public static let defaultPresets: [Int] = [5, 10, 100]
+    public static let recommendationCount: Int = 3
+    public static let decayFactor: Double = 0.94
+    private static let maxTrackedEntries: Int = 32
+
+    private var weights: [Int: Double]
+
+    public init() {
+        // Gentle baseline prior (~1.5) so a single one-off entry doesn't immediately wipe out defaults,
+        // while repeating a value 2+ times naturally promotes it into the top 3.
+        self.weights = [
+            5: 1.52,
+            10: 1.51,
+            100: 1.50
+        ]
+    }
+
+    /// Records a committed repeat count (`2...maxRepeatCount`), smoothly decaying older entries
+    /// so long-term habit changes naturally surface without old defaults resurfacing.
+    public mutating func record(_ count: Int) {
+        guard count >= 2 else { return }
+        let clamped = min(count, RepeatPastePlan.maxRepeatCount)
+
+        for key in Array(weights.keys) {
+            if let old = weights[key] {
+                weights[key] = old * Self.decayFactor
+            }
+        }
+        weights[clamped, default: 0] += 1.0
+
+        if weights.count > Self.maxTrackedEntries {
+            let kept = weights
+                .sorted { lhs, rhs in
+                    if lhs.value != rhs.value { return lhs.value > rhs.value }
+                    return lhs.key < rhs.key
+                }
+                .prefix(Self.maxTrackedEntries)
+            weights = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+    }
+
+    /// Always returns exactly 3 distinct recommended repeat counts sorted ascending.
+    public var recommendedCounts: [Int] {
+        let ranked = weights
+            .filter { $0.key >= 2 && $0.key <= RepeatPastePlan.maxRepeatCount && $0.value > 0 }
+            .sorted { lhs, rhs in
+                if abs(lhs.value - rhs.value) > 1e-9 {
+                    return lhs.value > rhs.value
+                }
+                return lhs.key < rhs.key
+            }
+            .map(\.key)
+
+        var selected: [Int] = []
+        selected.reserveCapacity(Self.recommendationCount)
+        for value in ranked where !selected.contains(value) {
+            selected.append(value)
+            if selected.count == Self.recommendationCount {
+                break
+            }
+        }
+        for fallback in Self.defaultPresets where !selected.contains(fallback) && selected.count < Self.recommendationCount {
+            selected.append(fallback)
+        }
+        return selected.sorted()
     }
 }
 

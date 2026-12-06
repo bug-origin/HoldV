@@ -110,19 +110,53 @@ public enum TextTransformer {
         if item.kind == .link, let url = item.parsedURL, let cleaned = cleanTrackingURL(url) {
             actions.append(TransformAction(
                 id: "clean_url",
-                title: "去除追踪参数并粘贴",
+                title: L10n.pick(
+                    zh: "去除追踪参数并粘贴",
+                    en: "Strip Tracking Params & Paste",
+                    ja: "トラッキングパラメータを除去してペースト",
+                    ko: "추적 매개변수 제거 후 붙여넣기",
+                    es: "Quitar parámetros de rastreo y pegar"
+                ),
                 result: cleaned.absoluteString
             ))
         }
 
-        // 2. JSON Pretty / Minify
+        // 2. JSON Pretty / Minify, or Multi-Language Code Format (SQL / HTML / XML / CSS / JS / Swift / cURL)
         if let jsonPair = jsonTransforms(trimmed) {
             if jsonPair.pretty != raw {
-                actions.append(TransformAction(id: "json_pretty", title: "格式化 JSON", result: jsonPair.pretty))
+                actions.append(TransformAction(
+                    id: "json_pretty",
+                    title: L10n.pick(zh: "格式化 JSON", en: "Format JSON", ja: "JSON を整形", ko: "JSON 정렬", es: "Formatear JSON"),
+                    result: jsonPair.pretty
+                ))
             }
             if jsonPair.minified != raw {
-                actions.append(TransformAction(id: "json_minify", title: "压缩为单行 JSON", result: jsonPair.minified))
+                actions.append(TransformAction(
+                    id: "json_minify",
+                    title: L10n.pick(
+                        zh: "压缩为单行 JSON",
+                        en: "Minify JSON",
+                        ja: "JSON を1行に圧縮",
+                        ko: "JSON 한 줄로 압축",
+                        es: "Minificar JSON"
+                    ),
+                    result: jsonPair.minified
+                ))
             }
+        } else if let lang = TextSemanticAnalyzer.detectCodeLanguage(trimmed),
+                  lang != .json,
+                  let formattedCode = CodeFormatter.format(raw, language: lang) {
+            actions.append(TransformAction(
+                id: "code_format",
+                title: L10n.pick(
+                    zh: "格式化 \(lang.displayName)",
+                    en: "Format \(lang.displayName)",
+                    ja: "\(lang.displayName) を整形",
+                    ko: "\(lang.displayName) 정렬",
+                    es: "Formatear \(lang.displayName)"
+                ),
+                result: formattedCode
+            ))
         }
 
         // 3. Whitespace & Line cleanup (preserves indentation on non-blank lines!)
@@ -133,7 +167,17 @@ public enum TextTransformer {
                 .map(String.init)
                 .joined(separator: "\n")
             if noBlankLines != raw && !noBlankLines.isEmpty {
-                actions.append(TransformAction(id: "trim_blanks", title: "去除多余空行", result: noBlankLines))
+                actions.append(TransformAction(
+                    id: "trim_blanks",
+                    title: L10n.pick(
+                        zh: "去除多余空行",
+                        en: "Remove Blank Lines",
+                        ja: "空行を削除",
+                        ko: "빈 줄 제거",
+                        es: "Eliminar líneas vacías"
+                    ),
+                    result: noBlankLines
+                ))
             }
 
             let merged = trimmed
@@ -142,10 +186,30 @@ public enum TextTransformer {
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
             if merged != raw && !merged.isEmpty {
-                actions.append(TransformAction(id: "single_line", title: "合并为单行", result: merged))
+                actions.append(TransformAction(
+                    id: "single_line",
+                    title: L10n.pick(
+                        zh: "合并为单行",
+                        en: "Join into Single Line",
+                        ja: "1行に結合",
+                        ko: "한 줄로 합치기",
+                        es: "Unir en una línea"
+                    ),
+                    result: merged
+                ))
             }
         } else if raw != trimmed {
-            actions.append(TransformAction(id: "trim", title: "去除首尾空格", result: trimmed))
+            actions.append(TransformAction(
+                id: "trim",
+                title: L10n.pick(
+                    zh: "去除首尾空格",
+                    en: "Trim Whitespace",
+                    ja: "前後の空白を削除",
+                    ko: "앞뒤 공백 제거",
+                    es: "Recortar espacios"
+                ),
+                result: trimmed
+            ))
         }
 
         // 4. Case & Identifier transforms (for short ASCII-heavy text/code)
@@ -153,22 +217,50 @@ public enum TextTransformer {
             let upper = trimmed.uppercased()
             let lower = trimmed.lowercased()
             if upper != trimmed {
-                actions.append(TransformAction(id: "upper", title: "转为全大写", result: upper))
+                actions.append(TransformAction(
+                    id: "upper",
+                    title: L10n.pick(zh: "转为全大写", en: "UPPERCASE", ja: "大文字に変換", ko: "대문자로 변환", es: "MAYÚSCULAS"),
+                    result: upper
+                ))
             }
             if lower != trimmed {
-                actions.append(TransformAction(id: "lower", title: "转为全小写", result: lower))
+                actions.append(TransformAction(
+                    id: "lower",
+                    title: L10n.pick(zh: "转为全小写", en: "lowercase", ja: "小文字に変換", ko: "소문자로 변환", es: "minúsculas"),
+                    result: lower
+                ))
             }
 
             if !trimmed.contains(where: \.isNewline) && trimmed.count <= 80 {
                 if trimmed.contains("_") || trimmed.contains("-") || trimmed.contains(" ") {
                     let camel = toCamelCase(trimmed)
                     if camel != trimmed && !camel.isEmpty {
-                        actions.append(TransformAction(id: "camel", title: "转为 camelCase", result: camel))
+                        actions.append(TransformAction(
+                            id: "camel",
+                            title: L10n.pick(
+                                zh: "转为 camelCase",
+                                en: "Convert to camelCase",
+                                ja: "camelCase に変換",
+                                ko: "camelCase로 변환",
+                                es: "Convertir a camelCase"
+                            ),
+                            result: camel
+                        ))
                     }
                 }
                 let snake = toSnakeCase(trimmed)
                 if snake != trimmed && snake.contains("_") {
-                    actions.append(TransformAction(id: "snake", title: "转为 snake_case", result: snake))
+                    actions.append(TransformAction(
+                        id: "snake",
+                        title: L10n.pick(
+                            zh: "转为 snake_case",
+                            en: "Convert to snake_case",
+                            ja: "snake_case に変換",
+                            ko: "snake_case로 변환",
+                            es: "Convertir a snake_case"
+                        ),
+                        result: snake
+                    ))
                 }
             }
         }
@@ -177,19 +269,35 @@ public enum TextTransformer {
         if trimmed.contains("%"),
            let decoded = trimmed.removingPercentEncoding,
            decoded != trimmed {
-            actions.append(TransformAction(id: "url_decode", title: "URL 解码", result: decoded))
+            actions.append(TransformAction(
+                id: "url_decode",
+                title: L10n.pick(zh: "URL 解码", en: "URL Decode", ja: "URL デコード", ko: "URL 디코딩", es: "Decodificar URL"),
+                result: decoded
+            ))
         } else if !trimmed.contains(where: \.isNewline), trimmed.count <= 2048,
                   let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
                   encoded != trimmed {
-            actions.append(TransformAction(id: "url_encode", title: "URL 编码", result: encoded))
+            actions.append(TransformAction(
+                id: "url_encode",
+                title: L10n.pick(zh: "URL 编码", en: "URL Encode", ja: "URL エンコード", ko: "URL 인코딩", es: "Codificar URL"),
+                result: encoded
+            ))
         }
 
         // 6. Base64 Decode / Encode
         if let decodedB64 = decodeValidUTF8Base64(trimmed) {
-            actions.append(TransformAction(id: "b64_decode", title: "Base64 解码", result: decodedB64))
+            actions.append(TransformAction(
+                id: "b64_decode",
+                title: L10n.pick(zh: "Base64 解码", en: "Base64 Decode", ja: "Base64 デコード", ko: "Base64 디코딩", es: "Decodificar Base64"),
+                result: decodedB64
+            ))
         } else if trimmed.count <= 8192 {
             let encodedB64 = Data(trimmed.utf8).base64EncodedString()
-            actions.append(TransformAction(id: "b64_encode", title: "Base64 编码", result: encodedB64))
+            actions.append(TransformAction(
+                id: "b64_encode",
+                title: L10n.pick(zh: "Base64 编码", en: "Base64 Encode", ja: "Base64 エンコード", ko: "Base64 인코딩", es: "Codificar Base64"),
+                result: encodedB64
+            ))
         }
 
         return actions

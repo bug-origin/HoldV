@@ -47,7 +47,8 @@ public enum VisionTagDictionary {
             let cleanedEnglish = normalized.replacingOccurrences(of: "_", with: " ")
 
             if let entry = exactMap[normalized] {
-                addDisplay(entry.primary)
+                let displayTag = L10n.resolved == .zhHans ? entry.primary : englishLabel(forPrimary: entry.primary, fallback: cleanedEnglish)
+                addDisplay(displayTag)
                 addToken(entry.primary)
                 for alias in entry.aliases {
                     addToken(alias)
@@ -61,7 +62,8 @@ public enum VisionTagDictionary {
             var matchedSubtoken = false
             for part in parts.reversed() {
                 if let entry = exactMap[part] {
-                    addDisplay(entry.primary)
+                    let displayTag = L10n.resolved == .zhHans ? entry.primary : englishLabel(forPrimary: entry.primary, fallback: part)
+                    addDisplay(displayTag)
                     addToken(entry.primary)
                     for alias in entry.aliases {
                         addToken(alias)
@@ -82,30 +84,104 @@ public enum VisionTagDictionary {
         )
     }
 
-    /// Extracts up to `limit` clean display tags (preferring Chinese labels) from stored `visualTags`.
+    /// Extracts up to `limit` distinct display tags from stored bilingual `visualTags`,
+    /// deduplicating synonyms of already-picked concepts and adapting to the active UI language.
     public static func displayTags(fromSearchableText raw: String?, limit: Int = 3) -> [String] {
         guard let raw, !raw.isEmpty else { return [] }
         let tokens = raw.split(whereSeparator: \.isWhitespace).map(String.init)
         var picked: [String] = []
         var seen = Set<String>()
+        var suppressedChineseAliases = Set<String>()
 
-        // Prefer compact Chinese tags first
-        for token in tokens where token.unicodeScalars.contains(where: { $0.value >= 0x4E00 && $0.value <= 0x9FFF }) {
-            if seen.insert(token).inserted {
-                picked.append(token)
-                if picked.count >= limit { return picked }
+        func suppressAliases(forPrimary zhPrimary: String) {
+            if let aliases = aliasesByChinesePrimary[zhPrimary] {
+                suppressedChineseAliases.formUnion(aliases)
             }
         }
-        // Fallback to English tokens if no Chinese tokens present
-        if picked.isEmpty {
-            for token in tokens {
-                if seen.insert(token.lowercased()).inserted {
+
+        if L10n.resolved == .zhHans {
+            // Prefer distinct Chinese primary concepts first, skipping synonym aliases of already-picked tags
+            for token in tokens where token.unicodeScalars.contains(where: { $0.value >= 0x4E00 && $0.value <= 0x9FFF }) {
+                if suppressedChineseAliases.contains(token) { continue }
+                if seen.insert(token).inserted {
                     picked.append(token)
+                    suppressAliases(forPrimary: token)
+                    if picked.count >= limit { return picked }
+                }
+            }
+            if picked.isEmpty {
+                for token in tokens {
+                    if seen.insert(token.lowercased()).inserted {
+                        picked.append(token)
+                        if picked.count >= limit { break }
+                    }
+                }
+            }
+            return picked
+        }
+
+        // For non-Chinese UI languages, map distinct canonical Chinese primary tags back to crisp English taxonomy labels
+        // (e.g. "猫" -> "Cat", "笔记本电脑" -> "Laptop") while skipping synonyms of already-picked concepts.
+        for token in tokens {
+            if suppressedChineseAliases.contains(token) { continue }
+            if let mapped = chinesePrimaryToEnglish[token] {
+                if seen.insert(mapped.lowercased()).inserted {
+                    picked.append(mapped)
+                    suppressAliases(forPrimary: token)
+                    if picked.count >= limit { return picked }
+                }
+            }
+        }
+        if picked.count < limit {
+            for token in tokens where !token.unicodeScalars.contains(where: { $0.value >= 0x4E00 && $0.value <= 0x9FFF }) {
+                let clean = token.prefix(1).uppercased() + token.dropFirst()
+                if seen.insert(clean.lowercased()).inserted {
+                    picked.append(clean)
                     if picked.count >= limit { break }
                 }
             }
         }
         return picked
+    }
+
+    private static let aliasesByChinesePrimary: [String: Set<String>] = {
+        var map: [String: Set<String>] = [:]
+        for entry in exactMap.values {
+            map[entry.primary, default: []].formUnion(entry.aliases)
+        }
+        return map
+    }()
+
+    private static let chinesePrimaryToEnglish: [String: String] = {
+        var map: [String: String] = [:]
+        for (key, entry) in exactMap {
+            let formatted = key
+                .replacingOccurrences(of: "_", with: " ")
+                .split(separator: " ")
+                .map { word in
+                    let s = String(word)
+                    return s == "qr" ? "QR" : (s.prefix(1).uppercased() + s.dropFirst())
+                }
+                .joined(separator: " ")
+            if let existing = map[entry.primary] {
+                if formatted.count < existing.count {
+                    map[entry.primary] = formatted
+                }
+            } else {
+                map[entry.primary] = formatted
+            }
+        }
+        return map
+    }()
+
+    private static func englishLabel(forPrimary primary: String, fallback: String) -> String {
+        if let canonical = chinesePrimaryToEnglish[primary] {
+            return canonical
+        }
+        return fallback
+            .split(separator: " ")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
     }
 
     // MARK: - Curated Taxonomy Map (220+ high-frequency Vision classes)

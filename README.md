@@ -8,13 +8,14 @@
     <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-000000" alt="Apple Silicon" />
     <img src="https://img.shields.io/badge/License-MIT-3B82F6" alt="MIT License" />
   </p>
-  <p><strong>English</strong> · <a href="README_CN.md">简体中文</a></p>
+  <p><strong>English</strong> · <a href="README_CN.md">简体中文</a> · <a href="https://holdv.app">holdv.app</a></p>
 </div>
 
 HoldV is a small macOS menu bar app that saves what you copy and lets you paste older items without learning new shortcuts.
 
-- **Small footprint**: ~1.9 MB DMG installer (~6.4 MB installed).
+- **Small footprint**: ~2.3 MB DMG installer (~8.7 MB installed).
 - **Pure native Swift**: Built with Swift, AppKit, and SwiftUI with zero third-party dependencies.
+- **5 native languages**: English, 简体中文, 日本語, 한국어, and Español — follows your macOS system language by default.
 - **Offline by default**: All clipboard history, thumbnails, and OCR indexes stay on your Mac. Nothing is uploaded. (An optional GitHub Releases update check is included and can be turned off in Preferences.)
 - **Nothing to learn**: Short tap `⌘V` works like normal paste. Hold `⌘V` (~0.22s) to open your history near the cursor.
 
@@ -26,11 +27,11 @@ Requires macOS 14.0 (Sonoma) or newer on Apple Silicon.
 
 ### Direct Download
 
-Download the signed and notarized **`HoldV-1.1.3-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
+Download the signed and notarized **`HoldV-1.1.4-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) (or [holdv.app](https://holdv.app)) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
 
 ### First-Time Setup
 
-HoldV needs macOS **Accessibility** permission to tell short tap vs. long press on `⌘V`, locate the text cursor, and paste selected items. When you first launch HoldV, a short setup window walks you through enabling it (you can turn on the switch or drag the HoldV icon straight into System Settings → Accessibility).
+HoldV needs macOS **Accessibility** permission to tell short tap vs. long press on `⌘V`, locate the text cursor, and paste selected items. When you first launch HoldV, a short setup window walks you through enabling it (turn on the switch or drag the HoldV icon straight into System Settings → Accessibility), followed by an interactive 3-page Quick Guide & Shortcut Cheat Sheet (always re-accessible from the Menu Bar, popup `•••`, or Preferences).
 
 ### Build from Source
 
@@ -57,8 +58,8 @@ open build/HoldV.app
 | Step through recent items | Hold `⌘`, tap `V` repeatedly, release `⌘` to paste |
 | Paste selected item | Click, `↩`, or `⌘1`–`⌘9` |
 | Paste as plain text / file path | `⌥+Click`, `⇧↩`, or `⇧⌘1`–`⇧⌘9` |
-| Repeat paste (2–50 times) | `⌘+` / `⌘-`, or right-click → Repeat Paste |
-| Drag item into another app | Click and drag any row out of the list |
+| Repeat paste (`1–999×`, adaptive presets) | Double-tap `⌘V` inside popup (again to close), `⌘+` / `⌘-`, or right-click |
+| Drag item into any app or input | Click and drag any row (text drops straight into any input box; hold `⌥` for plain text; images/files drag natively) |
 | Copy without pasting | `⌘C` (copies selected Live Text on images if highlighted) |
 | Pin / unpin | Click pin icon or `⌘P` |
 | Delete (with 4.5s undo) | `⌘⌫`, then `⌘Z` to undo |
@@ -70,11 +71,11 @@ open build/HoldV.app
 Hovering or moving through the list shows a preview pane on the side:
 
 - **Text & Rich Text**: Plain text, RTF, HTML. Paste original formatting or strip formatting with `⇧↩`.
-- **Code & Structured Text**: Syntax highlighting for 20+ languages (Swift, Python, TypeScript, JavaScript, Go, Rust, SQL, JSON, Shell, YAML, Diff, Dockerfile, etc.), pretty JSON, Markdown, CSV/TSV tables, JWT decoding, Unix timestamps, `.env`/headers, and logs.
-- **Links & Colors**: Domain and query parameter preview for URLs; HEX / RGB / HSL swatch and copy buttons for colors.
-- **Images & Vectors**: PNG, JPEG, HEIC, WebP, animated GIF, SVG, and Base64 Data-URI images. Image previews support macOS **Live Text** selection and one-click JPEG compression or saving to Desktop.
+- **Code & Structured Text**: Syntax highlighting for 20+ languages (Swift, Python, TypeScript, JavaScript, Go, Rust, SQL, JSON, Shell, YAML, Diff, Dockerfile, etc.), interactive **Format / Minify / Raw** toggle with **Paste Formatted** and **collapsible code blocks**, Markdown preview ↔ source, clickable CSV/TSV tables with Markdown/JSON export, JWT payload ↔ header decoding, Base64 text decode, Unix timestamps, `.env`/headers, and logs.
+- **Links & Colors**: Domain and clickable query parameter breakdown for URLs; HEX / RGB / HSL swatch, WCAG contrast badge, and copy buttons for colors.
+- **Images & Vectors**: PNG, JPEG, HEIC, WebP, animated GIF, SVG, and Base64 images. Image previews support **trackpad pinch / Smart Zoom / scroll-wheel zoom (up to 600%) & drag-to-pan**, **90° rotation**, macOS **Live Text** selection, one-click **Base64 / SVG → real image** conversion (and reverse Image → Base64 Data-URI), JPEG compression, and saving to Desktop.
 - **Files, Media & Documents**:
-  - Videos (`MP4`, `MOV`, `MKV`, `WebM`, etc.) play inline (muted by default, with play/pause, mute toggle, and scrub bar).
+  - Videos (`MP4`, `MOV`, `MKV`, `WebM`, etc.) play inline (muted by default, with play/pause, mute toggle, scrub bar, **pinch/scroll zoom & drag**, **0.5×–2× playback speed**, and **PNG frame capture**).
   - Audio (`MP3`, `M4A`, `WAV`, `FLAC`, etc.) plays inline with a scrub bar.
   - PDFs render with native scrollable `PDFView`.
   - Word, Excel, PowerPoint, Pages, Numbers, Keynote, PSD, USDZ, and font files render via macOS Quick Look.

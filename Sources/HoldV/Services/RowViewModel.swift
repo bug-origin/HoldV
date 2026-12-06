@@ -62,10 +62,9 @@ struct RowViewModel: Identifiable, Equatable {
             }
             switch item.kind {
             case .image:
-                if let w = item.imageWidth, let h = item.imageHeight {
-                    return "图片 \(w)×\(h)"
-                }
-                return item.title
+                return L10n.imageTitle(width: item.imageWidth, height: item.imageHeight)
+            case .file where item.filePaths.count > 1:
+                return L10n.filesTitle(paths: item.filePaths)
             default:
                 return item.title
             }
@@ -75,17 +74,47 @@ struct RowViewModel: Identifiable, Equatable {
             switch match.matchSource {
             case .ocrText(let snippet):
                 if item.kind == .image || fileCat == .image {
-                    return "图中文字：\(snippet)"
+                    return L10n.pick(
+                        zh: "图中文字：\(snippet)",
+                        en: "Image text: \(snippet)",
+                        ja: "画像内テキスト：\(snippet)",
+                        ko: "이미지 텍스트: \(snippet)",
+                        es: "Texto en imagen: \(snippet)"
+                    )
                 } else if fileCat == .video {
-                    return "视频画面文字：\(snippet)"
+                    return L10n.pick(
+                        zh: "视频画面文字：\(snippet)",
+                        en: "Video text: \(snippet)",
+                        ja: "動画内テキスト：\(snippet)",
+                        ko: "비디오 텍스트: \(snippet)",
+                        es: "Texto en video: \(snippet)"
+                    )
                 } else {
-                    return "文件内容：\(snippet)"
+                    return L10n.pick(
+                        zh: "文件内容：\(snippet)",
+                        en: "File content: \(snippet)",
+                        ja: "ファイル内容：\(snippet)",
+                        ko: "파일 내용: \(snippet)",
+                        es: "Contenido: \(snippet)"
+                    )
                 }
             case .visualTag(let tags):
                 if fileCat == .video {
-                    return "视频画面：\(tags) · \(time)"
+                    return L10n.pick(
+                        zh: "视频画面：\(tags) · \(time)",
+                        en: "Video scene: \(tags) · \(time)",
+                        ja: "動画シーン：\(tags) · \(time)",
+                        ko: "비디오 장면: \(tags) · \(time)",
+                        es: "Escena de video: \(tags) · \(time)"
+                    )
                 }
-                return "画面：\(tags) · \(time)"
+                return L10n.pick(
+                    zh: "画面：\(tags) · \(time)",
+                    en: "Scene: \(tags) · \(time)",
+                    ja: "シーン：\(tags) · \(time)",
+                    ko: "장면: \(tags) · \(time)",
+                    es: "Escena: \(tags) · \(time)"
+                )
             case .standard:
                 break
             }
@@ -97,10 +126,11 @@ struct RowViewModel: Identifiable, Equatable {
             }
 
             if let sensitiveDetection {
+                let maskedTag = L10n.pick(zh: "已脱敏", en: "Masked", ja: "マスク済み", ko: "가려짐", es: "Oculto")
                 if let app = item.sourceAppName, !app.isEmpty {
-                    return "\(sensitiveDetection.label) · 已脱敏 · \(app) · \(time)"
+                    return "\(sensitiveDetection.label) · \(maskedTag) · \(app) · \(time)"
                 }
-                return "\(sensitiveDetection.label) · 已脱敏 · \(time)"
+                return "\(sensitiveDetection.label) · \(maskedTag) · \(time)"
             }
 
             switch item.kind {
@@ -115,24 +145,24 @@ struct RowViewModel: Identifiable, Equatable {
                 if let colorDesc {
                     return "\(colorDesc.rgbString) · \(time)"
                 }
-                return "色值 · \(time)"
+                return "\(ContentKind.color.displayName) · \(time)"
 
             case .link:
                 if let host = item.parsedURL?.host {
                     return "\(host) · \(time)"
                 }
-                return "链接 · \(time)"
+                return "\(ContentKind.link.displayName) · \(time)"
 
             case .file:
                 if item.filePaths.count > 1 {
                     let total = item.byteSize > 0
                         ? " · \(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))"
                         : ""
-                    return "\(item.filePaths.count) 个项目\(total) · \(time)"
+                    return "\(L10n.itemCount(item.filePaths.count))\(total) · \(time)"
                 }
                 if let fileCat, let existingPath = singleFilePath {
                     if fileCat == .folder {
-                        return "文件夹 · \(time)"
+                        return "\(FilePreviewCategory.folder.displayBadge) · \(time)"
                     }
                     let detailed = FilePreviewCategory.detailedBadge(forPath: existingPath, category: fileCat)
                     if item.byteSize > 0 {
@@ -145,16 +175,16 @@ struct RowViewModel: Identifiable, Equatable {
                     let folder = URL(fileURLWithPath: first).deletingLastPathComponent().lastPathComponent
                     return "\(folder) · \(time)"
                 }
-                return "文件 · \(time)"
+                return "\(ContentKind.file.displayName) · \(time)"
 
             case .richText:
                 if let app = item.sourceAppName, !app.isEmpty {
-                    return "富文本 · \(app) · \(time)"
+                    return "\(ContentKind.richText.displayName) · \(app) · \(time)"
                 }
-                return "富文本 · \(time)"
+                return "\(ContentKind.richText.displayName) · \(time)"
 
             case .code:
-                let badge = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .code).badge ?? "代码"
+                let badge = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .code).badge ?? ContentKind.code.displayName
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(badge) · \(app) · \(time)"
                 }
@@ -171,7 +201,7 @@ struct RowViewModel: Identifiable, Equatable {
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(app) · \(time)"
                 }
-                return "\(item.plainText.count) 字 · \(time)"
+                return "\(L10n.charCount(item.plainText.count)) · \(time)"
             }
         }()
 

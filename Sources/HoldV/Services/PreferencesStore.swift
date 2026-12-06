@@ -10,6 +10,7 @@ final class PreferencesStore {
     private let onboardingKey = "com.holdv.hasCompletedOnboarding.v1"
     private let lastUpdateCheckKey = "com.holdv.lastUpdateCheckAt.v1"
     private let skippedUpdateVersionKey = "com.holdv.skippedUpdateVersion.v1"
+    private let repeatRecommenderKey = "com.holdv.repeatRecommender.v1"
     private let logger = Logger(subsystem: "com.holdv.app", category: "Preferences")
 
     init(defaults: UserDefaults = .standard) {
@@ -49,6 +50,27 @@ final class PreferencesStore {
             defaults.set(data, forKey: storageKey)
         } catch {
             logger.error("Failed to persist preferences: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func loadRepeatRecommender() -> RepeatCountRecommender {
+        guard let data = defaults.data(forKey: repeatRecommenderKey) else {
+            return RepeatCountRecommender()
+        }
+        do {
+            return try JSONDecoder().decode(RepeatCountRecommender.self, from: data)
+        } catch {
+            logger.error("Failed to decode repeat recommender, using defaults: \(error.localizedDescription, privacy: .public)")
+            return RepeatCountRecommender()
+        }
+    }
+
+    func saveRepeatRecommender(_ recommender: RepeatCountRecommender) {
+        do {
+            let data = try JSONEncoder().encode(recommender)
+            defaults.set(data, forKey: repeatRecommenderKey)
+        } catch {
+            logger.error("Failed to persist repeat recommender: \(error.localizedDescription, privacy: .public)")
         }
     }
 

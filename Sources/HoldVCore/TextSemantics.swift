@@ -44,7 +44,7 @@ public enum CodeLanguage: String, Codable, Sendable, CaseIterable, Hashable {
         case .diff: "Diff"
         case .dockerfile: "Dockerfile"
         case .graphql: "GraphQL"
-        case .generic: "代码"
+        case .generic: L10n.pick(zh: "代码", en: "Code", ja: "コード", ko: "코드", es: "Código")
         }
     }
 
@@ -168,6 +168,7 @@ public enum TextInsight: Equatable, Sendable {
     case keyValue(pairs: [KeyValuePair], formatName: String)
     case timestamp(TimestampPreview)
     case logTrace(errorCount: Int, warnCount: Int, lineCount: Int)
+    case base64Text(decoded: String)
     case email(String)
     case uuid(String)
     case ipAddress(String)
@@ -179,18 +180,43 @@ public enum TextInsight: Equatable, Sendable {
         switch self {
         case .jwt: "JWT Token"
         case .json(_, let summary): "JSON · \(summary)"
-        case .csvTable(let table): "\(table.delimiterName) · \(table.totalRowCount) 行"
+        case .csvTable(let table): "\(table.delimiterName) · \(L10n.lineCount(table.totalRowCount))"
         case .markdown: "Markdown"
         case .keyValue(_, let formatName): formatName
-        case .timestamp(let ts): "时间戳 · \(ts.precisionLabel)"
+        case .timestamp(let ts):
+            L10n.pick(
+                zh: "时间戳 · \(ts.precisionLabel)",
+                en: "Timestamp · \(ts.precisionLabel)",
+                ja: "タイムスタンプ · \(ts.precisionLabel)",
+                ko: "타임스탬프 · \(ts.precisionLabel)",
+                es: "Marca temporal · \(ts.precisionLabel)"
+            )
         case .logTrace(let errs, let warns, _):
-            if errs > 0 { "日志 · \(errs) 错误" }
-            else if warns > 0 { "日志 · \(warns) 警告" }
-            else { "日志堆栈" }
-        case .email: "邮箱"
+            if errs > 0 {
+                L10n.pick(
+                    zh: "日志 · \(errs) 错误",
+                    en: "Log · \(errs) \(errs == 1 ? "error" : "errors")",
+                    ja: "ログ · \(errs) エラー",
+                    ko: "로그 · 오류 \(errs)개",
+                    es: "Registro · \(errs) \(errs == 1 ? "error" : "errores")"
+                )
+            } else if warns > 0 {
+                L10n.pick(
+                    zh: "日志 · \(warns) 警告",
+                    en: "Log · \(warns) \(warns == 1 ? "warning" : "warnings")",
+                    ja: "ログ · \(warns) 警告",
+                    ko: "로그 · 경고 \(warns)개",
+                    es: "Registro · \(warns) \(warns == 1 ? "aviso" : "avisos")"
+                )
+            } else {
+                L10n.pick(zh: "日志堆栈", en: "Log Trace", ja: "ログトレース", ko: "로그 트레이스", es: "Traza de registro")
+            }
+        case .base64Text:
+            "Base64"
+        case .email: L10n.pick(zh: "邮箱", en: "Email", ja: "メール", ko: "이메일", es: "Correo")
         case .uuid: "UUID"
-        case .ipAddress: "IP 地址"
-        case .phone: "电话"
+        case .ipAddress: L10n.pick(zh: "IP 地址", en: "IP Address", ja: "IP アドレス", ko: "IP 주소", es: "Dirección IP")
+        case .phone: L10n.pick(zh: "电话", en: "Phone", ja: "電話", ko: "전화", es: "Teléfono")
         case .code(let lang): lang.displayName
         case .plain: nil
         }
@@ -211,24 +237,55 @@ public enum TextSemanticAnalyzer {
         let sample = String(raw.prefix(2048)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sample.isEmpty else { return (nil, []) }
 
+        // Fast O(1) prefix check for Base64 / Data-URI / inline SVG images
+        let lowerSampleHead = sample.prefix(48).lowercased()
+        if lowerSampleHead.hasPrefix("data:image/")
+            || (sample.count >= 48 && (
+                sample.hasPrefix("iVBORw0KGgo")
+                || sample.hasPrefix("/9j/")
+                || sample.hasPrefix("R0lGODlh")
+                || sample.hasPrefix("R0lGODdh")
+                || sample.hasPrefix("UklGR")
+            )) {
+            return (
+                L10n.pick(zh: "Base64 图片", en: "Base64 Image", ja: "Base64 画像", ko: "Base64 이미지", es: "Imagen Base64"),
+                ["base64", "image", "图片", "datauri"]
+            )
+        }
+        if lowerSampleHead.hasPrefix("<svg") {
+            return ("SVG", ["svg", "vector", "图片", "矢量"])
+        }
+
         if !sample.contains(where: \.isNewline) {
             if isLikelyJWT(sample) {
                 return ("JWT", ["jwt", "token", "auth"])
             }
             if parseTimestamp(sample) != nil {
-                return ("时间戳", ["timestamp", "时间戳", "epoch", "date"])
+                return (
+                    L10n.pick(zh: "时间戳", en: "Timestamp", ja: "タイムスタンプ", ko: "타임스탬프", es: "Marca temporal"),
+                    ["timestamp", "时间戳", "epoch", "date"]
+                )
             }
             if isUUID(sample) {
                 return ("UUID", ["uuid", "guid"])
             }
             if isEmail(sample) {
-                return ("邮箱", ["email", "mail", "邮箱"])
+                return (
+                    L10n.pick(zh: "邮箱", en: "Email", ja: "メール", ko: "이메일", es: "Correo"),
+                    ["email", "mail", "邮箱"]
+                )
             }
             if isIPAddress(sample) {
                 return ("IP", ["ip", "ipv4", "网络"])
             }
             if isPhoneNumber(sample) {
-                return ("电话", ["phone", "tel", "手机", "电话"])
+                return (
+                    L10n.pick(zh: "电话", en: "Phone", ja: "電話", ko: "전화", es: "Teléfono"),
+                    ["phone", "tel", "手机", "电话"]
+                )
+            }
+            if Base64Inspector.detectBase64Text(in: sample) != nil {
+                return ("Base64", ["base64", "decode", "解码"])
             }
         }
 
@@ -241,16 +298,25 @@ public enum TextSemanticAnalyzer {
             return ("JSON", ["json"])
         }
         if looksLikeCSVQuick(sample) != nil {
-            return ("表格", ["csv", "tsv", "表格", "table"])
+            return (
+                L10n.pick(zh: "表格", en: "Table", ja: "表", ko: "표", es: "Tabla"),
+                ["csv", "tsv", "表格", "table"]
+            )
         }
         if looksLikeMarkdown(sample) != nil {
             return ("Markdown", ["markdown", "md", "文档"])
         }
         if looksLikeLogTrace(sample) != nil {
-            return ("日志", ["log", "error", "stack", "日志", "报错"])
+            return (
+                L10n.pick(zh: "日志", en: "Log", ja: "ログ", ko: "로그", es: "Registro"),
+                ["log", "error", "stack", "日志", "报错"]
+            )
         }
         if looksLikeKeyValue(sample) != nil {
-            return ("配置", ["env", "config", "header", "配置"])
+            return (
+                L10n.pick(zh: "配置", en: "Config", ja: "設定", ko: "설정", es: "Config"),
+                ["env", "config", "header", "配置"]
+            )
         }
         if let lang = detectCodeLanguage(sample) {
             return (lang.displayName, lang.searchTokens)
@@ -271,6 +337,9 @@ public enum TextSemanticAnalyzer {
             if isEmail(trimmed) { return .email(trimmed) }
             if isIPAddress(trimmed) { return .ipAddress(trimmed) }
             if isPhoneNumber(trimmed) { return .phone(trimmed) }
+            if let decodedB64 = Base64Inspector.detectBase64Text(in: trimmed) {
+                return .base64Text(decoded: decodedB64)
+            }
         }
 
         // Valid JSON (pretty-printed + item summary)
@@ -565,9 +634,21 @@ public enum TextSemanticAnalyzer {
 
         let summary: String
         if let dict = obj as? [String: Any] {
-            summary = "对象 · \(dict.count) 字段"
+            summary = L10n.pick(
+                zh: "对象 · \(dict.count) 字段",
+                en: "Object · \(dict.count) \(dict.count == 1 ? "key" : "keys")",
+                ja: "オブジェクト · \(dict.count) キー",
+                ko: "객체 · \(dict.count)개 키",
+                es: "Objeto · \(dict.count) \(dict.count == 1 ? "clave" : "claves")"
+            )
         } else if let arr = obj as? [Any] {
-            summary = "数组 · \(arr.count) 项"
+            summary = L10n.pick(
+                zh: "数组 · \(arr.count) 项",
+                en: "Array · \(arr.count) \(arr.count == 1 ? "item" : "items")",
+                ja: "配列 · \(arr.count) 項目",
+                ko: "배열 · \(arr.count)개",
+                es: "Arreglo · \(arr.count) \(arr.count == 1 ? "elem." : "elems.")"
+            )
         } else {
             summary = "JSON"
         }
@@ -599,8 +680,24 @@ public enum TextSemanticAnalyzer {
             let expired = expDate < Date()
             isExpired = expired
             let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
             df.dateFormat = "yyyy-MM-dd HH:mm"
-            expiryLabel = expired ? "已过期 (\(df.string(from: expDate)))" : "有效至 \(df.string(from: expDate))"
+            let formatted = df.string(from: expDate)
+            expiryLabel = expired
+                ? L10n.pick(
+                    zh: "已过期 (\(formatted))",
+                    en: "Expired (\(formatted))",
+                    ja: "期限切れ (\(formatted))",
+                    ko: "만료됨 (\(formatted))",
+                    es: "Expirado (\(formatted))"
+                )
+                : L10n.pick(
+                    zh: "有效至 \(formatted)",
+                    en: "Valid until \(formatted)",
+                    ja: "有効期限 \(formatted)",
+                    ko: "유효 기간 \(formatted)",
+                    es: "Válido hasta \(formatted)"
+                )
         }
 
         return JWTPreview(
@@ -629,7 +726,7 @@ public enum TextSemanticAnalyzer {
         let date = Date(timeIntervalSince1970: seconds)
         let localDF = DateFormatter()
         localDF.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        localDF.locale = Locale(identifier: "zh_CN")
+        localDF.locale = Locale(identifier: "en_US_POSIX")
 
         let isoDF = ISO8601DateFormatter()
         isoDF.formatOptions = [.withInternetDateTime]
@@ -638,7 +735,9 @@ public enum TextSemanticAnalyzer {
             epochSeconds: seconds,
             localFormatted: localDF.string(from: date),
             iso8601UTC: isoDF.string(from: date),
-            precisionLabel: isMillis ? "毫秒级" : "秒级"
+            precisionLabel: isMillis
+                ? L10n.pick(zh: "毫秒级", en: "Milliseconds", ja: "ミリ秒", ko: "밀리초", es: "Milisegundos")
+                : L10n.pick(zh: "秒级", en: "Seconds", ja: "秒", ko: "초", es: "Segundos")
         )
     }
 
@@ -662,7 +761,9 @@ public enum TextSemanticAnalyzer {
             headers: headers,
             rows: dataRows,
             totalRowCount: max(0, lines.count - 1),
-            delimiterName: delimiter == "\t" ? "TSV 表格" : "CSV 表格"
+            delimiterName: delimiter == "\t"
+                ? L10n.pick(zh: "TSV 表格", en: "TSV Table", ja: "TSV 表", ko: "TSV 표", es: "Tabla TSV")
+                : L10n.pick(zh: "CSV 表格", en: "CSV Table", ja: "CSV 表", ko: "CSV 표", es: "Tabla CSV")
         )
     }
 
@@ -892,7 +993,10 @@ public enum TextSemanticAnalyzer {
             }
         }
         if envPairs.count >= 2 && envPairs.count * 4 >= min(lines.count, 30) * 3 {
-            return (envPairs, ".env 配置")
+            return (
+                envPairs,
+                L10n.pick(zh: ".env 配置", en: ".env Config", ja: ".env 設定", ko: ".env 설정", es: "Config .env")
+            )
         }
 
         // Check HTTP headers style `Content-Type: application/json`
@@ -906,7 +1010,10 @@ public enum TextSemanticAnalyzer {
             }
         }
         if headerPairs.count >= 2 && headerPairs.count * 4 >= min(lines.count, 24) * 3 {
-            return (headerPairs, "HTTP 请求头")
+            return (
+                headerPairs,
+                L10n.pick(zh: "HTTP 请求头", en: "HTTP Headers", ja: "HTTP ヘッダー", ko: "HTTP 헤더", es: "Encabezados HTTP")
+            )
         }
 
         return nil

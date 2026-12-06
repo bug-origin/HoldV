@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -7,9 +8,248 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Outcome payload reported when a row drag session completes.
+struct RowDragCompletion {
+    let item: ClipboardItem
+    let isVisualTextDrag: Bool
+    let succeededNatively: Bool
+    let dropScreenPoint: NSPoint
+    let optionHeld: Bool
+}
+
+/// Borderless, click-through floating drag ghost window for text-like items.
+/// Visually identical to native macOS drag-and-drop, while bypassing CoreDrag's unreliable
+/// text-drop rejection so releasing over any `<input>` directly focuses & inserts the text.
+final class TextDragGhostController {
+    static let shared = TextDragGhostController()
+
+    private var panel: NSPanel?
+    private var imageView: NSImageView?
+    private var ghostSize: NSSize = .zero
+    private var generation: Int = 0
+    private var activeCancelHandler: (() -> Void)?
+
+    private init() {}
+
+    var isActive: Bool {
+        panel?.isVisible == true
+    }
+
+    func begin(image: NSImage, at cursorPoint: NSPoint, onCancel: @escaping () -> Void) {
+        generation &+= 1
+        activeCancelHandler = onCancel
+        ghostSize = image.size
+
+        let p: NSPanel
+        let iv: NSImageView
+        if let existing = panel, let existingIV = imageView {
+            p = existing
+            iv = existingIV
+        } else {
+            let win = NSPanel(
+                contentRect: NSRect(origin: .zero, size: image.size),
+                styleMask: [.nonactivatingPanel, .borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.isFloatingPanel = true
+            win.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+            win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+            win.backgroundColor = .clear
+            win.isOpaque = false
+            win.hasShadow = true
+            win.ignoresMouseEvents = true
+            win.hidesOnDeactivate = false
+
+            let view = NSImageView(frame: NSRect(origin: .zero, size: image.size))
+            view.imageScaling = .scaleNone
+            win.contentView = view
+            self.panel = win
+            self.imageView = view
+            p = win
+            iv = view
+        }
+
+        iv.image = image
+        iv.frame = NSRect(origin: .zero, size: image.size)
+        let origin = Self.panelOrigin(forCursor: cursorPoint, ghostSize: image.size)
+        p.setFrame(NSRect(origin: origin, size: image.size), display: true)
+        p.alphaValue = 0.0
+        p.orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.09
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            p.animator().alphaValue = 0.96
+        }
+        NSCursor.dragCopy.set()
+    }
+
+    func move(to cursorPoint: NSPoint, showCopyCursor: Bool) {
+        guard let panel, panel.isVisible else { return }
+        let origin = Self.panelOrigin(forCursor: cursorPoint, ghostSize: ghostSize)
+        panel.setFrameOrigin(origin)
+        if showCopyCursor {
+            NSCursor.dragCopy.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    func finish(accepted: Bool) {
+        activeCancelHandler = nil
+        NSCursor.arrow.set()
+        guard let panel, panel.isVisible else { return }
+        generation &+= 1
+        let gen = generation
+        let duration: CFTimeInterval = accepted ? 0.075 : 0.11
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.18, 1.0)
+            panel.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self, weak panel] in
+            Task { @MainActor in
+                guard let self, self.generation == gen else { return }
+                panel?.orderOut(nil)
+                panel?.alphaValue = 1.0
+            }
+        })
+    }
+
+    func cancel() {
+        generation &+= 1
+        let handler = activeCancelHandler
+        activeCancelHandler = nil
+        NSCursor.arrow.set()
+        panel?.orderOut(nil)
+        panel?.alphaValue = 1.0
+        handler?()
+    }
+
+    /// Places the drag ghost cleanly to the bottom-right of the cursor tip so the pointer
+    /// remains 100% unobstructed when aiming at narrow `<input>` fields.
+    private static func panelOrigin(forCursor cursor: NSPoint, ghostSize: NSSize) -> NSPoint {
+        NSPoint(
+            x: cursor.x + 12,
+            y: cursor.y - ghostSize.height - 6
+        )
+    }
+}
+
+/// Inspects the external macOS UI element under a drop point via Accessibility so visual text drags
+/// work across 100% of apps/inputs while safely avoiding accidental clicks on Dock, Menu Bar, or Desktop.
+enum DropTargetInspector {
+    struct TargetInfo {
+        let isAllowed: Bool
+        let targetPID: pid_t?
+    }
+
+    /// Converts AppKit bottom-left screen coordinates into CoreGraphics / AX top-left coordinates.
+    /// Uses `NSScreen.screens[0]` (always primary screen) so multi-monitor coordinates stay exact.
+    static func cgPoint(fromAppKit screenPoint: NSPoint) -> CGPoint {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return CGPoint(x: screenPoint.x, y: primaryHeight - screenPoint.y)
+    }
+
+    /// Evaluates whether dropping visual-dragged text at `screenPoint` should click & paste into the target.
+    /// Allows all normal app windows/inputs (Chrome, Safari, Electron, Antigravity, WeChat, VS Code, Notes,
+    /// Terminal, etc.) while excluding OS chrome (Menu Bar, Dock, Control Center, and Finder Desktop wallpaper).
+    static func inspectDropTarget(at screenPoint: NSPoint) -> TargetInfo {
+        let pt = cgPoint(fromAppKit: screenPoint)
+
+        // Never click into the macOS top menu bar
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(screenPoint, $0.frame, false) }) {
+            let menuBarBottomY = screen.visibleFrame.maxY
+            if screenPoint.y > menuBarBottomY {
+                return TargetInfo(isAllowed: false, targetPID: nil)
+            }
+        }
+
+        guard AccessibilityService.isTrusted else {
+            return TargetInfo(isAllowed: false, targetPID: nil)
+        }
+
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(pt.x), Float(pt.y), &hit) == .success,
+              let hit else {
+            return TargetInfo(isAllowed: true, targetPID: nil)
+        }
+
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(hit, &pid) == .success,
+              pid != 0 else {
+            return TargetInfo(isAllowed: true, targetPID: nil)
+        }
+
+        if pid == ProcessInfo.processInfo.processIdentifier {
+            return TargetInfo(isAllowed: false, targetPID: pid)
+        }
+
+        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() ?? ""
+        let excludedBundles: Set<String> = [
+            "com.apple.dock",
+            "com.apple.windowmanager",
+            "com.apple.controlcenter",
+            "com.apple.notificationcenterui",
+            "com.apple.systemuiserver",
+            "com.apple.loginwindow"
+        ]
+        if excludedBundles.contains(bundleID) {
+            return TargetInfo(isAllowed: false, targetPID: pid)
+        }
+
+        let directRole = axString(hit, kAXRoleAttribute) ?? ""
+        let forbiddenDirectRoles: Set<String> = [
+            "AXMenuBar", "AXMenuBarItem", "AXMenu", "AXMenuItem",
+            "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton",
+            "AXDesktop"
+        ]
+        if forbiddenDirectRoles.contains(directRole) {
+            return TargetInfo(isAllowed: false, targetPID: pid)
+        }
+
+        // For Finder, allow dropping into Finder text fields (search bar, file rename),
+        // but block dropping onto desktop icons / wallpaper / folder background.
+        if bundleID == "com.apple.finder" {
+            var cursor: AXUIElement? = hit
+            for _ in 0..<5 {
+                guard let node = cursor else { break }
+                let role = axString(node, kAXRoleAttribute) ?? ""
+                if role == kAXTextFieldRole as String
+                    || role == kAXTextAreaRole as String
+                    || role == kAXComboBoxRole as String
+                    || role == "AXSearchField" {
+                    return TargetInfo(isAllowed: true, targetPID: pid)
+                }
+                cursor = axParent(node)
+            }
+            return TargetInfo(isAllowed: false, targetPID: pid)
+        }
+
+        return TargetInfo(isAllowed: true, targetPID: pid)
+    }
+
+    private static func axString(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private static func axParent(_ element: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &value) == .success,
+              let ref = value,
+              CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return unsafeDowncast(ref, to: AXUIElement.self)
+    }
+}
+
 /// Native AppKit click + drag-out bridge for HoldV rows inside a non-activating NSPanel.
-/// Solves SwiftUI `Button` swallowing `mouseDragged` and delivers universal drag payloads
-/// (Finder/Desktop files, WeChat/Chrome/Figma images, links, RTF, and plain text) with a crisp drag ghost.
+/// - Files & images use native macOS `NSDraggingSession` (for Finder, WeChat, Chrome uploads, Figma).
+/// - Text / code / links / colors / rich text use a silky floating drag ghost (`TextDragGhostController`)
+///   that visibly drags like native macOS and on release focuses & pastes directly into any `<input>`.
 final class RowClickAndDragNSView: NSView, NSDraggingSource {
     var item: ClipboardItem?
     var displayTitle: String = ""
@@ -18,10 +258,14 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
     var onPressedChanged: ((Bool) -> Void)?
     var onClick: ((_ isOptionHeld: Bool) -> Void)?
     var onDragBegan: (() -> Void)?
-    var onDragFinished: ((_ succeeded: Bool) -> Void)?
+    var onDragOutsideChanged: ((Bool) -> Void)?
+    var onDragFinished: ((RowDragCompletion) -> Void)?
 
     private var mouseDownEvent: NSEvent?
     private var didBeginDrag = false
+    private var isGhostDraggingText = false
+    private var lastReportedOutside = false
+    private var activeDraggedItem: ClipboardItem?
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -45,10 +289,17 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
         }
         mouseDownEvent = event
         didBeginDrag = false
+        isGhostDraggingText = false
+        lastReportedOutside = false
         onPressedChanged?(true)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if isGhostDraggingText {
+            updateVisualTextDrag(at: NSEvent.mouseLocation)
+            return
+        }
+
         guard let downEvent = mouseDownEvent, !didBeginDrag, let item, let blobs else {
             return
         }
@@ -59,16 +310,47 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
         }
 
         didBeginDrag = true
+        activeDraggedItem = item
         mouseDownEvent = nil
         onPressedChanged?(false)
 
+        // Text-like items: smooth visual drag ghost + direct click-and-paste on release!
+        if item.kind != .file && item.kind != .image {
+            let ghost = Self.makeGhostImage(
+                for: item,
+                title: displayTitle,
+                blobs: blobs,
+                filePreviewPath: nil
+            )
+            isGhostDraggingText = true
+            onDragBegan?()
+            let cursor = NSEvent.mouseLocation
+            TextDragGhostController.shared.begin(image: ghost, at: cursor) { [weak self] in
+                guard let self else { return }
+                self.isGhostDraggingText = false
+                self.didBeginDrag = false
+                self.activeDraggedItem = nil
+                if self.lastReportedOutside {
+                    self.lastReportedOutside = false
+                    self.onDragOutsideChanged?(false)
+                }
+            }
+            updateVisualTextDrag(at: cursor)
+            return
+        }
+
+        // Files & Images: real macOS NSDraggingSession
         let draggingItems = Self.makeDraggingItems(
             for: item,
             displayTitle: displayTitle,
             blobs: blobs,
             anchorInView: convert(downEvent.locationInWindow, from: nil)
         )
-        guard !draggingItems.isEmpty else { return }
+        guard !draggingItems.isEmpty else {
+            didBeginDrag = false
+            activeDraggedItem = nil
+            return
+        }
 
         onDragBegan?()
         let session = beginDraggingSession(with: draggingItems, event: downEvent, source: self)
@@ -76,9 +358,37 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isGhostDraggingText {
+            let cursor = NSEvent.mouseLocation
+            let draggedItem = activeDraggedItem ?? item
+            let optionHeld = event.modifierFlags.contains(.option)
+            let insideWindow = window.map { NSMouseInRect(cursor, $0.frame.insetBy(dx: 18, dy: 18), false) } ?? false
+
+            isGhostDraggingText = false
+            didBeginDrag = false
+            activeDraggedItem = nil
+            if lastReportedOutside {
+                lastReportedOutside = false
+                onDragOutsideChanged?(false)
+            }
+            TextDragGhostController.shared.finish(accepted: !insideWindow)
+
+            if let draggedItem {
+                onDragFinished?(RowDragCompletion(
+                    item: draggedItem,
+                    isVisualTextDrag: true,
+                    succeededNatively: false,
+                    dropScreenPoint: cursor,
+                    optionHeld: optionHeld
+                ))
+            }
+            return
+        }
+
         let wasTrackingClick = (mouseDownEvent != nil) && !didBeginDrag
         mouseDownEvent = nil
         didBeginDrag = false
+        activeDraggedItem = nil
         onPressedChanged?(false)
 
         guard wasTrackingClick else { return }
@@ -89,7 +399,22 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
         }
     }
 
-    // MARK: - NSDraggingSource
+    private func updateVisualTextDrag(at cursor: NSPoint) {
+        let cardFrame = window?.frame.insetBy(dx: 18, dy: 18) ?? .zero
+        let isInsideCard = NSMouseInRect(cursor, cardFrame, false)
+        let isInSearchBand = isInsideCard && cursor.y >= cardFrame.maxY - 46
+        let isOutside = !isInsideCard
+
+        if isOutside != lastReportedOutside {
+            lastReportedOutside = isOutside
+            onDragOutsideChanged?(isOutside)
+        }
+
+        let showCopy = isInSearchBand || isOutside
+        TextDragGhostController.shared.move(to: cursor, showCopyCursor: showCopy)
+    }
+
+    // MARK: - NSDraggingSource (Files & Images)
 
     func draggingSession(
         _ session: NSDraggingSession,
@@ -104,7 +429,18 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
-        onDragFinished?(!operation.isEmpty)
+        let draggedItem = activeDraggedItem ?? item
+        let cursorPoint = NSEvent.mouseLocation
+        didBeginDrag = false
+        activeDraggedItem = nil
+        guard let draggedItem else { return }
+        onDragFinished?(RowDragCompletion(
+            item: draggedItem,
+            isVisualTextDrag: false,
+            succeededNatively: !operation.isEmpty,
+            dropScreenPoint: cursorPoint,
+            optionHeld: NSEvent.modifierFlags.contains(.option)
+        ))
     }
 
     // MARK: - Dragging Item & Ghost Builders
@@ -169,6 +505,7 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
                 pbItem.setString(url.absoluteString, forType: .URL)
             }
             pbItem.setString(item.plainText, forType: .string)
+            pbItem.setString(item.plainText, forType: NSPasteboard.PasteboardType(UTType.plainText.identifier))
             let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
             let ghost = makeGhostImage(for: item, title: displayTitle, blobs: blobs, filePreviewPath: nil)
             let origin = NSPoint(x: anchorInView.x - ghost.size.width * 0.35, y: anchorInView.y - ghost.size.height * 0.5)
@@ -180,7 +517,11 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
             if let rtfKey = item.rtfBlobKey, let rtfData = blobs.loadData(forKey: rtfKey) {
                 pbItem.setData(rtfData, forType: .rtf)
             }
+            if let htmlKey = item.htmlBlobKey, let htmlData = blobs.loadData(forKey: htmlKey) {
+                pbItem.setData(htmlData, forType: .html)
+            }
             pbItem.setString(item.plainText, forType: .string)
+            pbItem.setString(item.plainText, forType: NSPasteboard.PasteboardType(UTType.plainText.identifier))
             let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
             let ghost = makeGhostImage(for: item, title: displayTitle, blobs: blobs, filePreviewPath: nil)
             let origin = NSPoint(x: anchorInView.x - ghost.size.width * 0.35, y: anchorInView.y - ghost.size.height * 0.5)
@@ -201,6 +542,7 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
     ) -> NSDraggingItem {
         let pbItem = NSPasteboardItem()
         pbItem.setString(text, forType: .string)
+        pbItem.setString(text, forType: NSPasteboard.PasteboardType(UTType.plainText.identifier))
         let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
         let ghost = makeGhostImage(for: item, title: title, blobs: blobs, filePreviewPath: nil)
         let origin = NSPoint(x: anchor.x - ghost.size.width * 0.35, y: anchor.y - ghost.size.height * 0.5)
@@ -308,7 +650,8 @@ struct RowClickAndDragOverlay: NSViewRepresentable {
     let onPressedChanged: (Bool) -> Void
     let onClick: (Bool) -> Void
     let onDragBegan: () -> Void
-    let onDragFinished: (Bool) -> Void
+    let onDragOutsideChanged: (Bool) -> Void
+    let onDragFinished: (RowDragCompletion) -> Void
 
     func makeNSView(context: Context) -> RowClickAndDragNSView {
         let view = RowClickAndDragNSView()
@@ -327,6 +670,7 @@ struct RowClickAndDragOverlay: NSViewRepresentable {
         view.onPressedChanged = onPressedChanged
         view.onClick = onClick
         view.onDragBegan = onDragBegan
+        view.onDragOutsideChanged = onDragOutsideChanged
         view.onDragFinished = onDragFinished
     }
 }

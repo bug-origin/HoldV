@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HoldV · Tap to paste. Hold for history.</title>
+  <meta name="description" content="Free, offline, 2.3 MB native macOS clipboard manager in 5 languages. Tap ⌘V to paste normally, or hold ⌘V for 0.22s to browse history right at your caret." />
+  <meta name="theme-color" content="#FFFFFF" />
+  <meta property="og:title" content="HoldV · Tap to paste. Hold for history." />
+  <meta property="og:description" content="Tap ⌘V to paste. Hold ⌘V for history. Free, offline, 5 languages, and just 2.3 MB native Swift 6 for macOS." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://holdv.app/" />
+  <meta property="og:image" content="https://holdv.app/assets/icon.png" />
+  <link rel="canonical" href="https://holdv.app/" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="apple-touch-icon" href="assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=8" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header" id="siteHeader">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="HoldV">
+        <svg class="brand-mark" viewBox="0 0 1024 1024" aria-hidden="true">
+          <rect x="64" y="64" width="896" height="896" rx="202" fill="#16171B" />
+          <g transform="translate(512 638) rotate(21.486)">
+            <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#2574FF" />
+          </g>
+          <g transform="translate(512 638) rotate(-21.486)">
+            <rect x="-95" y="-367" width="190" height="462" rx="95" fill="#16171B" />
+            <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#FFFFFF" />
+          </g>
+        </svg>
+        <span class="brand-name">HoldV</span>
+      </a>
+
+      <div class="header-actions">
+        <a class="header-icon-btn" href="https://github.com/bug-origin/HoldV" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero: Sunlit Gallery Canvas + Fixed-Width Kinetic Word + Autonomous Demo Stage -->
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <h1 class="hero-title" id="heroTitle" data-anim="hero-lead">
+          <span class="hero-line">Hold ⌘V</span>
+          <span class="hero-line">
+            <button type="button" class="kinetic-token" id="kineticToken" aria-label="Cycle content type">
+              <span class="kinetic-slot">
+                <span class="kinetic-sizer" aria-hidden="true">Colors</span>
+                <span class="kinetic-word" id="kineticWord">Code</span>
+              </span>
+            </button>
+            <span id="heroTail">right at your caret.</span>
+          </span>
+        </h1>
+        <p class="hero-sub" data-anim="hero-sub">Tap ⌘V to paste normally. Hold 0.22s to browse history. Free, offline, 5 languages, and just 2.3&nbsp;MB.</p>
+
+        <div class="hero-cta-block" data-anim="hero-cta">
+          <a class="primary-btn" data-download-link href="https://github.com/bug-origin/HoldV/releases/download/v1.1.4/HoldV-1.1.4-arm64.dmg" download>
+            <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.25v9.25m0 0l-3.5-3.5m3.5 3.5l3.5-3.5M4.25 15.75h11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Download</span>
+          </a>
+          <p class="hero-meta" id="heroMeta">v1.1.4 · 2.3 MB · macOS 14+ · Apple Silicon · Apple Notarized · 5 Languages</p>
+        </div>
+      </div>
+
+      <!-- Autonomous Cinematic Product Showcase (Auto-playing scenarios + bottom progress dots) -->
+      <div class="showcase-wrap" data-anim="hero-stage">
+        <div class="showcase-stage" id="showcaseStage">
+          <div class="stage-bar" aria-hidden="true">
+            <div class="stage-bar-left">
+              <span class="stage-dots"><i></i><i></i><i></i></span>
+              <span class="stage-caption" id="stageCaption">Notes · Release.md</span>
+            </div>
+            <div class="stage-bar-right">
+              <span class="stage-menubar-icon" id="stageMenuIcon">
+                <svg viewBox="0 0 18 18" fill="none">
+                  <g transform="translate(9 12.85) rotate(21.486)">
+                    <rect class="mb-rear" x="-2.25" y="-9.95" width="4.5" height="12.2" rx="2.25" fill="currentColor" opacity="0.46" />
+                  </g>
+                  <g transform="translate(9 12.85) rotate(-21.486)">
+                    <rect x="-3.15" y="-10.85" width="6.3" height="14.0" rx="3.15" fill="#F4F6FA" />
+                    <rect class="mb-front" x="-2.25" y="-9.95" width="4.5" height="12.2" rx="2.25" fill="currentColor" />
+                  </g>
+                  <circle class="mb-dot" cx="9" cy="3.4" r="1.15" fill="#2574FF" />
+                </svg>
+              </span>
+              <span class="stage-clock" id="stageClock">14:00</span>
+            </div>
+          </div>
+
+          <div class="stage-viewport" id="stageViewport">
+            <!-- Scene content renders here -->
+            <div class="stage-canvas" id="stageCanvas"></div>
+
+            <!-- Floating Autonomous Keystroke HUD -->
+            <div class="key-hud" id="keyHud" aria-hidden="true">
+              <div class="key-hud-pill" id="keyHudPill">
+                <span class="key-hud-fill" id="keyHudFill"></span>
+                <span class="key-hud-keys">
+                  <span class="hud-cap" id="hudCapCmd">⌘</span>
+                  <span class="hud-plus">+</span>
+                  <span class="hud-cap" id="hudCapV">V</span>
+                </span>
+                <span class="key-hud-tag" id="keyHudTag"></span>
+              </div>
+            </div>
+
+            <!-- Orca-style Luminous Auto-Demo Pointer Dot with Click Ripple -->
+            <div class="demo-pointer" id="demoPointer" aria-hidden="true">
+              <span class="pointer-ripple" id="pointerRipple"></span>
+              <span class="pointer-halo"></span>
+              <span class="pointer-core"></span>
+            </div>
+
+            <!-- Quiet Scene Caption Strip -->
+            <div class="stage-caption-bar">
+              <span class="stage-scene-tag" id="stageSceneTag"></span>
+              <span class="stage-step-sep" aria-hidden="true">·</span>
+              <span class="stage-step-text" id="stageStepText"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Minimal Bottom Progress Dots: Active morphs into a long progress bar, inactive stay dots -->
+        <div class="stage-dots-nav" role="tablist" aria-label="Demo scenes" id="stageDots">
+          <button type="button" class="stage-dot-btn is-active" role="tab" aria-selected="true" data-scene="tap" aria-label="Short tap ⌘V">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="hold" aria-label="Hold ⌘V history">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="cycle" aria-label="Hold ⌘ and tap V to cycle">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="repeat" aria-label="Double-tap ⌘V repeat paste">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="search" aria-label="Type to search OCR">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="drag" aria-label="Drag image out">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="secret" aria-label="Auto-mask secrets">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="more" aria-label="More scenes to explore">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2: Four Honest Principles (Centered Heading + Clean 2x2 Cards) -->
+    <section class="virtues-section" aria-label="Core principles">
+      <div class="container">
+        <h2 class="section-title" data-anim="scroll-head">Free, offline, and light</h2>
+        <div class="virtues-grid" id="virtuesGrid">
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M7.5 6.5L3.75 10l3.75 3.5M12.5 6.5L16.25 10l-3.75 3.5M11 4.5l-2 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">Free &amp; open source</h3>
+            <p class="virtue-body">No subscriptions or paywalls. MIT licensed, signed and notarized by Apple.</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 2.75L4.25 5.1v4.4c0 3.65 2.45 6.65 5.75 7.45 3.3-.8 5.75-3.8 5.75-7.45V5.1L10 2.75z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                <path d="M7.5 10.1l1.75 1.75 3.4-3.65" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">Completely offline</h3>
+            <p class="virtue-body">Everything stays on your Mac. No cloud sync, no telemetry, skips password managers.</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M11.2 2.75L4.75 11h4.85l-.8 6.25L15.25 9h-4.85l.8-6.25z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">Just 2.3 MB</h3>
+            <p class="virtue-body">Built with pure Swift 6 and AppKit. Zero third-party dependencies, 5 languages, instant response.</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M7 7V5.25a1.75 1.75 0 1 0-1.75 1.75H7zm0 0h6M7 7v6m6-6V5.25a1.75 1.75 0 1 1 1.75 1.75H13zm0 0v6m-6 0H5.25A1.75 1.75 0 1 0 7 14.75V13zm0 0h6m0 0h1.75A1.75 1.75 0 1 1 13 14.75V13z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">Still just ⌘V</h3>
+            <p class="virtue-body">Tap to paste, hold 0.22s for history, tap V to cycle, double-tap ⌘V to repeat-paste ×N.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2.5: Built-in Shortcuts Cheat Sheet -->
+    <section class="shortcuts-section" id="shortcuts" aria-label="Keyboard shortcuts">
+      <div class="container">
+        <h2 class="section-title" data-anim="scroll-shortcuts-head">Shortcuts at a glance</h2>
+        <p class="shortcuts-sub" data-anim="scroll-shortcuts-head">Everything stays inside your muscle memory — plus an interactive 3-page guide built right into HoldV.</p>
+        <div class="shortcuts-grid" id="shortcutsGrid">
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap is-accent">⌘V</span>
+              <span class="keycap-badge">Hold 0.2s</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Open clipboard history</span>
+              <span class="shortcut-desc">Short tap pastes normally; hold opens history right at your caret.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap is-accent">⌘V</span>
+              <span class="keycap-badge">×2</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Repeat paste (1–999×)</span>
+              <span class="shortcut-desc">Toggle the adaptive 5 / 10 / 100 / Custom dock; double-tap again to close.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘</span>
+              <span class="keycap-sep">+</span>
+              <span class="keycap">V</span>
+              <span class="keycap">V</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Cycle like ⌘Tab</span>
+              <span class="shortcut-desc">Keep ⌘ down, tap V to step through items, release ⌘ to paste.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">↩</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">⇧↩</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Paste original or plain text</span>
+              <span class="shortcut-desc">Press ⌘1–⌘9 for instant slots; add ⇧ or hold ⌥ to strip formatting.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">Drag</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">⌥</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Drag straight into any input</span>
+              <span class="shortcut-desc">Drop text into any browser, chat, or IDE input; drag images &amp; files natively.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">Pinch</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">{ }</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Interactive Quick Peek</span>
+              <span class="shortcut-desc">Zoom &amp; pan media up to 600%, format &amp; fold code, convert Base64 to image.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘P</span>
+              <span class="keycap">⌘C</span>
+              <span class="keycap">⌘O</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Pin, copy-only, or open</span>
+              <span class="shortcut-desc">Pin favorites, copy Live Text selections, or reveal files in Finder.</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘⌫</span>
+              <span class="keycap">⌘Z</span>
+              <span class="keycap">Esc</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">Delete, undo &amp; step back</span>
+              <span class="shortcut-desc">Lossless 4.5s undo restore; Esc steps back smoothly or closes.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 3: Sunlit Tactile Closing Card -->
+    <section class="closing-section" id="download">
+      <div class="container">
+        <div class="closing-card" data-anim="closing-card">
+          <button type="button" class="closing-icon-btn" id="closingIconBtn" aria-label="HoldV">
+            <svg class="closing-mark" viewBox="0 0 1024 1024" aria-hidden="true">
+              <rect x="64" y="64" width="896" height="896" rx="202" fill="#16171B" />
+              <g transform="translate(512 638) rotate(21.486)">
+                <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#2574FF" />
+              </g>
+              <g transform="translate(512 638) rotate(-21.486)">
+                <rect x="-95" y="-367" width="190" height="462" rx="95" fill="#16171B" />
+                <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#FFFFFF" />
+              </g>
+            </svg>
+          </button>
+
+          <h2 class="closing-title">Download HoldV</h2>
+          <p class="closing-sub">Free, offline, 5 languages, for macOS 14+ on Apple Silicon.</p>
+
+          <a class="primary-btn" data-download-link href="https://github.com/bug-origin/HoldV/releases/download/v1.1.4/HoldV-1.1.4-arm64.dmg" download>
+            <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.25v9.25m0 0l-3.5-3.5m3.5 3.5l3.5-3.5M4.25 15.75h11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Download</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="footer-left">HoldV · MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/bug-origin/HoldV" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/bug-origin/HoldV/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/bug-origin/HoldV/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        <a href="https://github.com/bug-origin/HoldV/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="app.js?v=5"></script>
+</body>
+</html>

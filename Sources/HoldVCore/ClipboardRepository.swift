@@ -81,10 +81,10 @@ public final class ClipboardRepository {
             guard !pngData.isEmpty else { return nil }
             let stored = try blobs.saveImage(pngData, width: width, height: height)
             let hash = "img:\(BlobStorage.sha256Hex(pngData))"
-            let dimLabel = stored.width > 0 && stored.height > 0
-                ? "\(stored.width) × \(stored.height)"
-                : "剪贴板图片"
-            let title = "图片 \(dimLabel)"
+            let title = L10n.imageTitle(
+                width: stored.width > 0 ? stored.width : nil,
+                height: stored.height > 0 ? stored.height : nil
+            )
 
             candidate = ClipboardItem(
                 contentHash: hash,

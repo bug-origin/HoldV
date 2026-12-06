@@ -18,14 +18,38 @@ public enum PrivacyPolicy {
 
     /// Password managers ignored by default to earn deep user trust.
     public static let defaultIgnoredApps: [IgnoredApp] = [
-        IgnoredApp(bundleID: "com.apple.Passwords", displayName: "密码 (Apple Passwords)"),
-        IgnoredApp(bundleID: "com.apple.keychainaccess", displayName: "钥匙串访问"),
+        IgnoredApp(bundleID: "com.apple.Passwords", displayName: "Apple Passwords"),
+        IgnoredApp(bundleID: "com.apple.keychainaccess", displayName: "Keychain Access"),
         IgnoredApp(bundleID: "com.1password.1password", displayName: "1Password"),
         IgnoredApp(bundleID: "com.agilebits.onepassword7", displayName: "1Password 7"),
         IgnoredApp(bundleID: "com.bitwarden.desktop", displayName: "Bitwarden"),
         IgnoredApp(bundleID: "org.keepassxc.keepassxc", displayName: "KeePassXC"),
         IgnoredApp(bundleID: "com.dashlane.Dashlane", displayName: "Dashlane")
     ]
+
+    /// Returns a localized display name for built-in Apple security apps while keeping third-party app names intact.
+    public static func localizedDisplayName(for app: IgnoredApp) -> String {
+        switch app.bundleID.lowercased() {
+        case "com.apple.passwords":
+            return L10n.pick(
+                zh: "密码 (Apple Passwords)",
+                en: "Passwords (Apple)",
+                ja: "パスワード (Apple)",
+                ko: "암호 (Apple)",
+                es: "Contraseñas (Apple)"
+            )
+        case "com.apple.keychainaccess":
+            return L10n.pick(
+                zh: "钥匙串访问",
+                en: "Keychain Access",
+                ja: "キーチェーンアクセス",
+                ko: "키체인 접근",
+                es: "Acceso a Llaveros"
+            )
+        default:
+            return app.displayName
+        }
+    }
 
     public enum Decision: Equatable, Sendable {
         case allow

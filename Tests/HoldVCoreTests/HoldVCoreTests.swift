@@ -314,6 +314,7 @@ struct PreferencesCompatibilityTests {
     func decodesLegacyPreferences() throws {
         let legacyJSON = #"{"toggleHotKey": {"keyCode": 9, "modifiers": 2}, "autoPasteOnSelect": true, "maxHistoryCount": 500}"#
         let decoded = try JSONDecoder().decode(AppPreferences.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.language == .system)
         #expect(decoded.commandVMode == .longPress)
         #expect(decoded.commandVLongPressMs == 220)
         #expect(decoded.panelPosition == .atCaretOrCursor)
@@ -351,15 +352,17 @@ struct PreferencesCompatibilityTests {
         }
 
         // Unix timestamp (10-digit & 13-digit)
-        if case .timestamp(let ts) = TextSemanticAnalyzer.analyze(text: "1733312400", kind: .text) {
-            #expect(ts.precisionLabel == "秒级")
-        } else {
-            Issue.record("Expected 10-digit timestamp insight")
-        }
-        if case .timestamp(let tsMs) = TextSemanticAnalyzer.analyze(text: "1733312400000", kind: .text) {
-            #expect(tsMs.precisionLabel == "毫秒级")
-        } else {
-            Issue.record("Expected 13-digit timestamp insight")
+        L10n.withLanguage(.zhHans) {
+            if case .timestamp(let ts) = TextSemanticAnalyzer.analyze(text: "1733312400", kind: .text) {
+                #expect(ts.precisionLabel == "秒级")
+            } else {
+                Issue.record("Expected 10-digit timestamp insight")
+            }
+            if case .timestamp(let tsMs) = TextSemanticAnalyzer.analyze(text: "1733312400000", kind: .text) {
+                #expect(tsMs.precisionLabel == "毫秒级")
+            } else {
+                Issue.record("Expected 13-digit timestamp insight")
+            }
         }
 
         // CSV table
@@ -394,9 +397,11 @@ struct PreferencesCompatibilityTests {
 
     @Test("Provides detailed Office file badges and semantic search matching")
     func searchesOfficeAndLanguageAliases() {
-        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Q4.docx") == "Word 文档")
-        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Budget.xlsx") == "Excel 表格")
-        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Deck.pptx") == "PPT 演示")
+        L10n.withLanguage(.zhHans) {
+            #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Q4.docx") == "Word 文档")
+            #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Budget.xlsx") == "Excel 表格")
+            #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/Deck.pptx") == "PPT 演示")
+        }
 
         let items = [
             ClipboardItem(
@@ -529,13 +534,15 @@ struct PreferencesCompatibilityTests {
 
     @Test("Expands Apple Vision labels to bilingual Chinese/English search tags")
     func expandsVisionTagsBilingually() {
-        let expansion = VisionTagDictionary.expand(identifiers: ["domestic_cat", "laptop", "bar_chart", "indoor"])
-        #expect(expansion.displayTags.contains("猫"))
-        #expect(expansion.displayTags.contains("笔记本电脑"))
-        #expect(expansion.displayTags.contains("图表"))
-        #expect(expansion.searchableText.contains("猫咪"))
-        #expect(expansion.searchableText.contains("MacBook"))
-        #expect(expansion.searchableText.contains("domestic cat"))
+        L10n.withLanguage(.zhHans) {
+            let expansion = VisionTagDictionary.expand(identifiers: ["domestic_cat", "laptop", "bar_chart", "indoor"])
+            #expect(expansion.displayTags.contains("猫"))
+            #expect(expansion.displayTags.contains("笔记本电脑"))
+            #expect(expansion.displayTags.contains("图表"))
+            #expect(expansion.searchableText.contains("猫咪"))
+            #expect(expansion.searchableText.contains("MacBook"))
+            #expect(expansion.searchableText.contains("domestic cat"))
+        }
     }
 
     @Test("Persists OCR & visual tags in SQLite and matches them with context snippets in search")
@@ -578,12 +585,14 @@ struct PreferencesCompatibilityTests {
         }
 
         // Search by Chinese visual scene tag
-        let tagHits = FuzzySearchEngine.search(items: reloaded, query: "猫咪", category: .all)
-        let firstTag = try #require(tagHits.first)
-        if case .visualTag(let display) = firstTag.matchSource {
-            #expect(display.contains("猫"))
-        } else {
-            Issue.record("Expected .visualTag matchSource")
+        try L10n.withLanguage(.zhHans) {
+            let tagHits = FuzzySearchEngine.search(items: reloaded, query: "猫咪", category: .all)
+            let firstTag = try #require(tagHits.first)
+            if case .visualTag(let display) = firstTag.matchSource {
+                #expect(display.contains("猫"))
+            } else {
+                Issue.record("Expected .visualTag matchSource")
+            }
         }
 
         // Verify Undo restore preserves indexed OCR & visual tags
@@ -607,10 +616,12 @@ struct PreferencesCompatibilityTests {
         let awsKey = try #require(SensitiveContentDetector.detect(in: "AKIAIOSFODNN7EXAMPLE"))
         #expect(awsKey.label == "AWS Key")
 
-        let otp = try #require(SensitiveContentDetector.detect(in: "【HoldV】您的登录验证码是 482910，5分钟内有效"))
-        #expect(otp.label == "验证码")
-        #expect(otp.maskedDisplay.contains("••••••"))
-        #expect(!otp.maskedDisplay.contains("482910"))
+        try L10n.withLanguage(.zhHans) {
+            let otp = try #require(SensitiveContentDetector.detect(in: "【HoldV】您的登录验证码是 482910，5分钟内有效"))
+            #expect(otp.label == "验证码")
+            #expect(otp.maskedDisplay.contains("••••••"))
+            #expect(!otp.maskedDisplay.contains("482910"))
+        }
 
         // Must NOT false-positive on normal prose or numbers
         #expect(SensitiveContentDetector.detect(in: "今天下午 3 点开会，房间号 8080") == nil)
@@ -713,11 +724,13 @@ struct CodeReviewRegressionTests {
     @Test("Masks verification code rather than card tail number in both orders and falls back safely when ambiguous")
     func masksOTPNotCardTailNumber() throws {
         // Card tail before OTP
-        let tailFirst = try #require(SensitiveContentDetector.detect(in: "尾号1234，您的验证码为 482910"))
-        #expect(tailFirst.label == "验证码")
-        #expect(tailFirst.maskedDisplay == "尾号1234，您的验证码为 ••••••")
-        #expect(!tailFirst.maskedDisplay.contains("482910"))
-        #expect(tailFirst.maskedDisplay.contains("1234"))
+        try L10n.withLanguage(.zhHans) {
+            let tailFirst = try #require(SensitiveContentDetector.detect(in: "尾号1234，您的验证码为 482910"))
+            #expect(tailFirst.label == "验证码")
+            #expect(tailFirst.maskedDisplay == "尾号1234，您的验证码为 ••••••")
+            #expect(!tailFirst.maskedDisplay.contains("482910"))
+            #expect(tailFirst.maskedDisplay.contains("1234"))
+        }
 
         // OTP before card tail
         let otpFirst = try #require(SensitiveContentDetector.detect(in: "您的验证码为 482910，尾号1234消费"))
@@ -747,40 +760,42 @@ struct CodeReviewRegressionTests {
     // #02 (P1)
     @Test("Undo banner description never exposes masked OTP codes or API keys")
     func undoDescriptionNeverLeaksSensitiveContent() {
-        let otpItem = ClipboardItem(
-            contentHash: "otp-undo",
-            kind: .text,
-            plainText: "【HoldV】您的验证码为 482910，5分钟内有效",
-            title: "【HoldV】您的验证码为 482910，5分钟内有效",
-            byteSize: 48
-        )
-        let maskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: true)
-        #expect(maskedUndo == "已删除验证码")
-        #expect(!maskedUndo.contains("482910"))
+        L10n.withLanguage(.zhHans) {
+            let otpItem = ClipboardItem(
+                contentHash: "otp-undo",
+                kind: .text,
+                plainText: "【HoldV】您的验证码为 482910，5分钟内有效",
+                title: "【HoldV】您的验证码为 482910，5分钟内有效",
+                byteSize: 48
+            )
+            let maskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: true)
+            #expect(maskedUndo == "已删除验证码")
+            #expect(!maskedUndo.contains("482910"))
 
-        let unmaskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: false)
-        #expect(unmaskedUndo.contains("482910"))
+            let unmaskedUndo = SensitiveContentDetector.safeUndoDescription(for: otpItem, maskSensitive: false)
+            #expect(unmaskedUndo.contains("482910"))
 
-        let keyItem = ClipboardItem(
-            contentHash: "key-undo",
-            kind: .text,
-            plainText: "sk-proj-1234567890abcdefghijklmnop9a2f",
-            title: "sk-proj-1234567890abcdefghijklmnop9a2f",
-            byteSize: 38
-        )
-        let maskedKeyUndo = SensitiveContentDetector.safeUndoDescription(for: keyItem, maskSensitive: true)
-        #expect(maskedKeyUndo == "已删除API Key")
-        #expect(!maskedKeyUndo.contains("sk-proj"))
-        #expect(!maskedKeyUndo.contains("9a2f"))
+            let keyItem = ClipboardItem(
+                contentHash: "key-undo",
+                kind: .text,
+                plainText: "sk-proj-1234567890abcdefghijklmnop9a2f",
+                title: "sk-proj-1234567890abcdefghijklmnop9a2f",
+                byteSize: 38
+            )
+            let maskedKeyUndo = SensitiveContentDetector.safeUndoDescription(for: keyItem, maskSensitive: true)
+            #expect(maskedKeyUndo == "已删除API Key")
+            #expect(!maskedKeyUndo.contains("sk-proj"))
+            #expect(!maskedKeyUndo.contains("9a2f"))
 
-        let normalItem = ClipboardItem(
-            contentHash: "normal-undo",
-            kind: .text,
-            plainText: "普通备忘内容",
-            title: "普通备忘内容",
-            byteSize: 18
-        )
-        #expect(SensitiveContentDetector.safeUndoDescription(for: normalItem, maskSensitive: true) == "已删除「普通备忘内容」")
+            let normalItem = ClipboardItem(
+                contentHash: "normal-undo",
+                kind: .text,
+                plainText: "普通备忘内容",
+                title: "普通备忘内容",
+                byteSize: 18
+            )
+            #expect(SensitiveContentDetector.safeUndoDescription(for: normalItem, maskSensitive: true) == "已删除「普通备忘内容」")
+        }
     }
 
     // #03 (P1)
@@ -924,10 +939,12 @@ struct CodeReviewRegressionTests {
             title: "if ready:",
             byteSize: Int64(pythonCode.utf8.count)
         )
-        let actions = TextTransformer.availableActions(for: item)
-        let action = try #require(actions.first { $0.id == "trim_blanks" })
-        #expect(action.title == "去除多余空行")
-        #expect(action.result == "if ready:\n    run()\n\tfinish()\n    # done")
+        try L10n.withLanguage(.zhHans) {
+            let actions = TextTransformer.availableActions(for: item)
+            let action = try #require(actions.first { $0.id == "trim_blanks" })
+            #expect(action.title == "去除多余空行")
+            #expect(action.result == "if ready:\n    run()\n\tfinish()\n    # done")
+        }
     }
 
     // #07 (P2)
@@ -1063,11 +1080,13 @@ struct CodeReviewRegressionTests {
     // Round-2 #1 (P1)
     @Test("Masks carrier-prefixed OTP and dual-OTP messages without ever leaking real codes")
     func masksCarrierPrefixedAndDualOTPMessages() throws {
-        let carrierSMS = try #require(
-            SensitiveContentDetector.detect(in: "【10086】验证码通知：本次登录口令为 482910，请勿转发。")
-        )
-        #expect(carrierSMS.label == "验证码")
-        #expect(!carrierSMS.maskedDisplay.contains("482910"))
+        try L10n.withLanguage(.zhHans) {
+            let carrierSMS = try #require(
+                SensitiveContentDetector.detect(in: "【10086】验证码通知：本次登录口令为 482910，请勿转发。")
+            )
+            #expect(carrierSMS.label == "验证码")
+            #expect(!carrierSMS.maskedDisplay.contains("482910"))
+        }
 
         let dualSMS = try #require(
             SensitiveContentDetector.detect(in: "您的手机验证码为 123456，邮箱确认码 654321，5分钟内有效")
@@ -1302,5 +1321,361 @@ struct GitHubUpdateEngineTests {
         #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.2", ignoreSkipped: false) == false)
         #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.2", ignoreSkipped: true) == true)
         #expect(UpdateCheckPolicy.shouldOfferUpdate(releaseVersion: newer, currentVersion: current, skippedVersion: "1.1.1", ignoreSkipped: false) == true)
+    }
+}
+
+@Suite("Localization (5 Languages + System Fallback)")
+struct LocalizationTests {
+    @Test("Resolves macOS preferred languages in priority order and falls back to English", arguments: [
+        (["zh-Hans-CN", "en-US"], ResolvedLanguage.zhHans),
+        (["zh-Hant-TW"], ResolvedLanguage.zhHans),
+        (["zh_HK"], ResolvedLanguage.zhHans),
+        (["en-US", "zh-Hans-CN"], ResolvedLanguage.en),
+        (["ja-JP", "en-US"], ResolvedLanguage.ja),
+        (["ko-KR"], ResolvedLanguage.ko),
+        (["es-MX", "en-US"], ResolvedLanguage.es),
+        (["es-419"], ResolvedLanguage.es),
+        (["fr-FR", "de-DE"], ResolvedLanguage.en),
+        (["fr-FR", "ja-JP"], ResolvedLanguage.ja),
+        (["de-DE", "ko-KR"], ResolvedLanguage.ko),
+        ([], ResolvedLanguage.en)
+    ])
+    func resolvesSystemLanguage(preferred: [String], expected: ResolvedLanguage) {
+        #expect(AppLanguage.resolveSystemLanguage(preferredLanguages: preferred) == expected)
+        #expect(AppLanguage.system.resolved(preferredLanguages: preferred) == expected)
+    }
+
+    @Test("Round-trips explicit AppLanguage preferences cleanly and defaults missing key to .system")
+    func persistsLanguagePreference() throws {
+        let legacy = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{}"#.utf8))
+        #expect(legacy.language == .system)
+
+        for lang in AppLanguage.allCases {
+            var prefs = AppPreferences()
+            prefs.language = lang
+            let data = try JSONEncoder().encode(prefs)
+            let decoded = try JSONDecoder().decode(AppPreferences.self, from: data)
+            #expect(decoded.language == lang)
+        }
+    }
+
+    @Test("Provides distinct non-empty localized copy across all 5 languages")
+    func rendersDistinctLocalizedCopyAcrossFiveLanguages() throws {
+        var textLabels = Set<String>()
+        var wordBadges = Set<String>()
+        var justNowLabels = Set<String>()
+        var transformTitles = Set<String>()
+        var errorDescriptions = Set<String>()
+
+        let sampleItem = ClipboardItem(
+            contentHash: "l10n-sample",
+            kind: .text,
+            plainText: "line 1\n\nline 2",
+            title: "line 1 ↵ line 2",
+            byteSize: 14
+        )
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+
+        for lang in ResolvedLanguage.allCases {
+            try L10n.withLanguage(lang) {
+                #expect(!ContentKind.text.displayName.isEmpty)
+                #expect(!CategoryFilter.pinned.title.isEmpty)
+                #expect(!PanelPositionMode.atCaretOrCursor.displayName.isEmpty)
+                #expect(!CommandVMode.longPress.displayName.isEmpty)
+
+                textLabels.insert(ContentKind.text.displayName)
+                wordBadges.insert(FilePreviewCategory.detailedBadge(forPath: "/tmp/Spec.docx"))
+                justNowLabels.insert(L10n.relativeTime(for: now.addingTimeInterval(-3), now: now))
+
+                let trimAction = try #require(TextTransformer.availableActions(for: sampleItem).first { $0.id == "trim_blanks" })
+                transformTitles.insert(trimAction.title)
+
+                let errDesc = try #require(GitHubUpdateParserError.invalidJSON.errorDescription)
+                errorDescriptions.insert(errDesc)
+
+                #expect(SQLiteStoreError.openFailed("disk").errorDescription?.contains("disk") == true)
+                #expect(!L10n.relativeTime(for: now.addingTimeInterval(-90), now: now).isEmpty)
+                #expect(!L10n.relativeTime(for: now.addingTimeInterval(-7200), now: now).isEmpty)
+                #expect(!L10n.relativeTime(for: now.addingTimeInterval(-172_800), now: now).isEmpty)
+            }
+        }
+
+        // Verify all 5 languages produce genuinely localized distinct copy (not stuck in one language)
+        #expect(textLabels.count == 5)
+        #expect(wordBadges.count == 5)
+        #expect(justNowLabels.count == 5)
+        #expect(transformTitles.count == 5)
+        #expect(errorDescriptions.count == 5)
+    }
+
+    @Test("Detects and masks OTP verification codes in Chinese, English, Japanese, Korean, and Spanish")
+    func detectsMultilingualOTPCodes() throws {
+        let samples: [(ResolvedLanguage, String, String)] = [
+            (.zhHans, "您的验证码是 482910", "验证码"),
+            (.en, "Your verification code is 482910", "Verification Code"),
+            (.ja, "認証コードは 482910 です", "認証コード"),
+            (.ko, "인증번호는 482910 입니다", "인증번호"),
+            (.es, "Tu código de verificación es 482910", "Código de verificación")
+        ]
+
+        for (lang, text, expectedLabel) in samples {
+            try L10n.withLanguage(lang) {
+                let detected = try #require(SensitiveContentDetector.detect(in: text))
+                #expect(detected.label == expectedLabel)
+                #expect(!detected.maskedDisplay.contains("482910"))
+                #expect(detected.maskedDisplay.contains("••••••"))
+            }
+        }
+    }
+
+    @Test("Adapts Vision display tags and Apple security app names to active language while preserving bilingual search")
+    func adaptsVisionTagsAndPrivacyAppNames() {
+        let zhExpansion = L10n.withLanguage(.zhHans) {
+            VisionTagDictionary.expand(identifiers: ["domestic_cat", "laptop"])
+        }
+        #expect(zhExpansion.displayTags.contains("猫"))
+        #expect(zhExpansion.searchableText.contains("domestic cat"))
+
+        let enTags = L10n.withLanguage(.en) {
+            VisionTagDictionary.displayTags(fromSearchableText: zhExpansion.searchableText, limit: 2)
+        }
+        #expect(enTags.contains("Cat"))
+        #expect(enTags.contains("Laptop"))
+
+        let keychain = IgnoredApp(bundleID: "com.apple.keychainaccess", displayName: "Keychain Access")
+        #expect(L10n.withLanguage(.zhHans) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "钥匙串访问")
+        #expect(L10n.withLanguage(.en) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "Keychain Access")
+        #expect(L10n.withLanguage(.ja) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "キーチェーンアクセス")
+        #expect(L10n.withLanguage(.ko) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "키체인 접근")
+        #expect(L10n.withLanguage(.es) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "Acceso a Llaveros")
+    }
+}
+
+@Suite("Adaptive Repeat Count Recommender & 100x Plan")
+struct RepeatCountRecommenderTests {
+    @Test("Starts with default presets [5, 10, 100] and always recommends exactly 3 sorted numbers")
+    func startsWithDefaultPresets() {
+        var recommender = RepeatCountRecommender()
+        #expect(recommender.recommendedCounts == [5, 10, 100])
+
+        // Invalid counts <= 1 are ignored
+        recommender.record(0)
+        recommender.record(1)
+        recommender.record(-5)
+        #expect(recommender.recommendedCounts == [5, 10, 100])
+    }
+
+    @Test("Gradually evolves to frequently entered counts and adapts when habits shift without resurrecting unused defaults")
+    func evolvesSmoothlyWithUserHabits() throws {
+        var recommender = RepeatCountRecommender()
+
+        // Single one-off entry doesn't immediately overwrite defaults
+        recommender.record(3)
+        #expect(recommender.recommendedCounts == [5, 10, 100])
+
+        // Second use promotes 3 cleanly into top 3 (sorted ascending)
+        recommender.record(3)
+        #expect(recommender.recommendedCounts == [3, 5, 10])
+
+        // Repeatedly using 20 and 50 gradually replaces the remaining defaults
+        recommender.record(20)
+        recommender.record(20)
+        recommender.record(50)
+        recommender.record(50)
+        #expect(recommender.recommendedCounts == [3, 20, 50])
+
+        // Later habit shift toward 8, 15, 40 smoothly replaces old values and never revives unused 5/10/100
+        for value in [8, 15, 40, 8, 15, 40, 8, 15, 40] {
+            recommender.record(value)
+        }
+        #expect(recommender.recommendedCounts == [8, 15, 40])
+        #expect(recommender.recommendedCounts.count == 3)
+
+        // Codable persistence round-trip preserves learned habits identically
+        let data = try JSONEncoder().encode(recommender)
+        let decoded = try JSONDecoder().decode(RepeatCountRecommender.self, from: data)
+        #expect(decoded.recommendedCounts == [8, 15, 40])
+    }
+
+    @Test("Supports 100x and custom counts up to maxRepeatCount with adaptive pacing")
+    func supportsLargeRepeatCountsAndAdaptivePacing() {
+        let plan100 = RepeatPastePlan.resolve(
+            requestedCount: 100,
+            kind: .text,
+            copyOnly: false,
+            asPlainText: false,
+            autoPasteEnabled: true,
+            accessibilityTrusted: true
+        )
+        #expect(plan100.syntheticPasteCount == 100)
+        #expect(plan100.deliveredCopies == 100)
+        #expect(plan100.downgradedFromRepeat == false)
+
+        let clamped = RepeatPastePlan.resolve(
+            requestedCount: 5000,
+            kind: .text,
+            copyOnly: false,
+            asPlainText: false,
+            autoPasteEnabled: true,
+            accessibilityTrusted: true
+        )
+        #expect(clamped.deliveredCopies == RepeatPastePlan.maxRepeatCount)
+
+        #expect(RepeatPastePlan.intervalNanoseconds(for: 5) > RepeatPastePlan.intervalNanoseconds(for: 30))
+        #expect(RepeatPastePlan.intervalNanoseconds(for: 30) > RepeatPastePlan.intervalNanoseconds(for: 100))
+    }
+}
+
+@Suite("Interactive Preview Core (Formatter, Folding, Base64, CSV)")
+struct InteractivePreviewCoreTests {
+    @Test("Formats JSON, SQL, CSS, HTML/XML, JS/Swift braces, and cURL commands cleanly")
+    func formatsMultipleCodeLanguages() throws {
+        // JSON pretty + minify roundtrip
+        let prettyJSON = try #require(CodeFormatter.format(#"{"b":1,"a":[1,2]}"#, language: .json))
+        #expect(prettyJSON.contains("\n"))
+        let minifiedJSON = try #require(CodeFormatter.minifyJSON(prettyJSON))
+        #expect(!minifiedJSON.contains("\n"))
+
+        // SQL clause expansion while preserving string literals
+        let sql = try #require(CodeFormatter.format("select id, name from users where status = 'from home' and active = 1 order by id desc", language: .sql))
+        #expect(sql.contains("SELECT"))
+        #expect(sql.contains("\nFROM users"))
+        #expect(sql.contains("'from home'"))
+        #expect(sql.contains("\n  AND active = 1"))
+
+        // HTML / XML indentation preserving compact leaf tags
+        let html = try #require(CodeFormatter.format("<div><h1>HoldV</h1><p>Fast</p></div>", language: .html))
+        #expect(html.contains("<div>\n  <h1>HoldV</h1>\n  <p>Fast</p>\n</div>"))
+
+        // CSS expansion
+        let css = try #require(CodeFormatter.format(".card{color:red;padding:8px;}", language: .css))
+        #expect(css.contains(".card {\n  color: red;\n  padding: 8px;\n}"))
+
+        // Minified JS preserving for-loop semicolons inside parentheses
+        let js = try #require(CodeFormatter.format("function sum(n){let s=0;for(let i=0;i<n;i++){s+=i;}return s;}", language: .javascript))
+        #expect(js.contains("for(let i=0;i<n;i++)"))
+        #expect(js.contains("\n  return s;"))
+
+        // Long single-line cURL formatted with line continuations
+        let curl = try #require(CodeFormatter.format(
+            "curl -X POST https://api.example.com/v1/items -H 'Authorization: Bearer token' -H 'Content-Type: application/json' -d '{\"ok\":true}'",
+            language: .shell
+        ))
+        #expect(curl.contains("\\\n  -H "))
+        #expect(curl.contains("\\\n  -d "))
+    }
+
+    @Test("Detects foldable regions across JSON, Swift/JS, HTML, and Python and computes visible lines")
+    func analyzesCodeFoldRegionsAndVisibility() {
+        let json = """
+        {
+          "user": {
+            "name": "HoldV",
+            "version": 2
+          },
+          "tags": [
+            "fast",
+            "native"
+          ]
+        }
+        """
+        let regions = CodeFoldAnalyzer.analyzeRegions(in: json, language: .json)
+        let byStart = Dictionary(uniqueKeysWithValues: regions.map { ($0.startLine, $0) })
+        #expect(byStart[0]?.endLine == 9)
+        #expect(byStart[1]?.endLine == 4)
+        #expect(byStart[5]?.endLine == 8)
+
+        // Folding only the nested "user" block hides lines 2..4
+        let visibleNestedFold = CodeFoldAnalyzer.visibleLines(
+            totalLines: 10,
+            regionsByStartLine: byStart,
+            foldedStartLines: [1]
+        )
+        #expect(visibleNestedFold == [0, 1, 5, 6, 7, 8, 9])
+
+        // Folding the outer root hides everything inside
+        let visibleRootFold = CodeFoldAnalyzer.visibleLines(
+            totalLines: 10,
+            regionsByStartLine: byStart,
+            foldedStartLines: [0]
+        )
+        #expect(visibleRootFold == [0])
+
+        // HTML tag folding
+        let html = """
+        <section>
+          <article>
+            <p>Hello</p>
+          </article>
+        </section>
+        """
+        let htmlRegions = CodeFoldAnalyzer.analyzeRegions(in: html, language: .html)
+        #expect(htmlRegions.contains(where: { $0.startLine == 0 && $0.endLine == 4 }))
+        #expect(htmlRegions.contains(where: { $0.startLine == 1 && $0.endLine == 3 }))
+
+        // Python indent folding
+        let py = """
+        def greet(name):
+            msg = f"Hi {name}"
+            print(msg)
+        done = True
+        """
+        let pyRegions = CodeFoldAnalyzer.analyzeRegions(in: py, language: .python)
+        #expect(pyRegions.first?.startLine == 0)
+        #expect(pyRegions.first?.endLine == 2)
+    }
+
+    @Test("Recognizes Data-URI images, raw Base64 images, inline/Base64 SVG, and Base64 UTF-8 text without false positives")
+    func inspectsBase64ImagesAndText() throws {
+        // Real 1x1 transparent PNG payload
+        let rawPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let dataURIPNG = "data:image/png;base64,\(rawPNGBase64)"
+
+        let detectedDataURI = try #require(Base64Inspector.detectInlineImage(in: dataURIPNG))
+        #expect(detectedDataURI.kind == .dataURI)
+        #expect(detectedDataURI.formatName == "PNG")
+        #expect(detectedDataURI.fileExtension == "png")
+        #expect(detectedDataURI.isSVG == false)
+
+        let detectedRawPNG = try #require(Base64Inspector.detectInlineImage(in: rawPNGBase64))
+        #expect(detectedRawPNG.kind == .rawBase64)
+        #expect(detectedRawPNG.formatName == "PNG")
+        #expect(detectedRawPNG.data == detectedDataURI.data)
+
+        // Inline SVG & Base64-encoded SVG
+        let svgText = #"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>"#
+        let detectedInlineSVG = try #require(Base64Inspector.detectInlineImage(in: svgText))
+        #expect(detectedInlineSVG.kind == .inlineSVG)
+        #expect(detectedInlineSVG.isSVG == true)
+
+        let rawSVGBase64 = Data(svgText.utf8).base64EncodedString()
+        let detectedRawSVG = try #require(Base64Inspector.detectInlineImage(in: rawSVGBase64))
+        #expect(detectedRawSVG.kind == .rawBase64)
+        #expect(detectedRawSVG.isSVG == true)
+
+        // Base64 UTF-8 text detection & non-Base64 rejection
+        let b64JSON = Data(#"{"app":"HoldV","native":true}"#.utf8).base64EncodedString()
+        #expect(Base64Inspector.detectBase64Text(in: b64JSON) == #"{"app":"HoldV","native":true}"#)
+        #expect(Base64Inspector.detectBase64Text(in: rawPNGBase64) == nil)
+        #expect(Base64Inspector.detectBase64Text(in: "HelloWorld12") == nil)
+        #expect(Base64Inspector.detectBase64Text(in: "https://example.com") == nil)
+    }
+
+    @Test("Converts CSV table previews to GitHub Markdown tables and formatted JSON arrays")
+    func exportsCSVTableToMarkdownAndJSON() throws {
+        let table = CSVTablePreview(
+            headers: ["Name", "Role"],
+            rows: [["HoldV", "Clipboard"], ["Swift", "Language"]],
+            totalRowCount: 2,
+            delimiterName: "CSV"
+        )
+        let md = table.toMarkdownTable()
+        #expect(md.contains("| Name | Role |"))
+        #expect(md.contains("| --- | --- |"))
+        #expect(md.contains("| HoldV | Clipboard |"))
+
+        let json = try #require(table.toJSONString())
+        #expect(json.contains(#""Name" : "HoldV""#))
+        #expect(json.contains(#""Role" : "Clipboard""#))
     }
 }

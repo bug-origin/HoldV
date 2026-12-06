@@ -42,7 +42,13 @@ final class MenuBarController: NSObject {
         if !appState.isAccessibilityTrusted {
             button.image = HoldVMenuBarIcon.image(for: .normal)
             button.appearsDisabled = true
-            button.toolTip = "HoldV（需先开启辅助功能权限 · 点击查看指引）"
+            button.toolTip = L10n.pick(
+                zh: "HoldV（需先开启辅助功能权限 · 点击查看指引）",
+                en: "HoldV (Accessibility required · Click to set up)",
+                ja: "HoldV（アクセシビリティ権限が必要・クリックでガイド表示）",
+                ko: "HoldV (손쉬운 사용 권한 필요 · 클릭하여 설정)",
+                es: "HoldV (requiere Accesibilidad · clic para configurar)"
+            )
             return
         }
 
@@ -58,8 +64,20 @@ final class MenuBarController: NSObject {
         button.image = HoldVMenuBarIcon.image(for: state)
         button.appearsDisabled = appState.isPaused
         button.toolTip = appState.isPaused
-            ? "HoldV（已暂停记录 · 点击查看历史，右键打开菜单）"
-            : "HoldV（长按 ⌘V 或点击打开 · 右键菜单）"
+            ? L10n.pick(
+                zh: "HoldV（已暂停记录 · 点击查看历史，右键打开菜单）",
+                en: "HoldV (Paused · Click for history, right-click for menu)",
+                ja: "HoldV（一時停止中・クリックで履歴、右クリックでメニュー）",
+                ko: "HoldV (일시 중지됨 · 클릭하여 기록, 오른쪽 클릭으로 메뉴)",
+                es: "HoldV (En pausa · clic para historial, clic derecho para menú)"
+            )
+            : L10n.pick(
+                zh: "HoldV（长按 ⌘V 或点击打开 · 右键菜单）",
+                en: "HoldV (Hold ⌘V or click to open · Right-click for menu)",
+                ja: "HoldV（⌘V 長押しまたはクリックで開く・右クリックでメニュー）",
+                ko: "HoldV (⌘V 길게 누르거나 클릭하여 열기 · 오른쪽 클릭 메뉴)",
+                es: "HoldV (Mantén ⌘V o haz clic para abrir · clic derecho menú)"
+            )
     }
 
     func triggerCapturePulse() {
@@ -95,7 +113,13 @@ final class MenuBarController: NSObject {
         // No degraded mode: when Accessibility isn't granted, only offer setup + quit.
         if !AccessibilityService.isTrusted {
             let axItem = NSMenuItem(
-                title: "开启辅助功能权限…",
+                title: L10n.pick(
+                    zh: "开启辅助功能权限…",
+                    en: "Enable Accessibility Permission…",
+                    ja: "アクセシビリティ権限を有効にする…",
+                    ko: "손쉬운 사용 권한 켜기…",
+                    es: "Activar permiso de Accesibilidad…"
+                ),
                 action: #selector(handleOpenAccessibility),
                 keyEquivalent: ""
             )
@@ -105,7 +129,7 @@ final class MenuBarController: NSObject {
             menu.addItem(.separator())
 
             let quitItem = NSMenuItem(
-                title: "退出 HoldV",
+                title: L10n.pick(zh: "退出 HoldV", en: "Quit HoldV", ja: "HoldV を終了", ko: "HoldV 종료", es: "Salir de HoldV"),
                 action: #selector(handleQuit),
                 keyEquivalent: "q"
             )
@@ -119,7 +143,13 @@ final class MenuBarController: NSObject {
         }
 
         let openItem = NSMenuItem(
-            title: "打开剪贴板历史",
+            title: L10n.pick(
+                zh: "打开剪贴板历史",
+                en: "Open Clipboard History",
+                ja: "クリップボード履歴を開く",
+                ko: "클립보드 기록 열기",
+                es: "Abrir historial del portapapeles"
+            ),
             action: #selector(handleOpenFromMenu),
             keyEquivalent: ""
         )
@@ -127,7 +157,9 @@ final class MenuBarController: NSObject {
         menu.addItem(openItem)
 
         let pauseItem = NSMenuItem(
-            title: appState.isPaused ? "恢复自动记录" : "暂停自动记录",
+            title: appState.isPaused
+                ? L10n.pick(zh: "恢复自动记录", en: "Resume Recording", ja: "自動記録を再開", ko: "자동 기록 재개", es: "Reanudar registro")
+                : L10n.pick(zh: "暂停自动记录", en: "Pause Recording", ja: "自動記録を一時停止", ko: "자동 기록 일시 중지", es: "Pausar registro"),
             action: #selector(handleTogglePause),
             keyEquivalent: ""
         )
@@ -137,7 +169,13 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         let clearItem = NSMenuItem(
-            title: "清空未置顶历史",
+            title: L10n.pick(
+                zh: "清空未置顶历史",
+                en: "Clear Unpinned History",
+                ja: "ピン留め以外の履歴を削除",
+                ko: "고정되지 않은 기록 지우기",
+                es: "Borrar historial sin fijar"
+            ),
             action: #selector(handleClearUnpinned),
             keyEquivalent: ""
         )
@@ -146,7 +184,13 @@ final class MenuBarController: NSObject {
         menu.addItem(clearItem)
 
         let guideItem = NSMenuItem(
-            title: "使用引导…",
+            title: L10n.pick(
+                zh: "使用引导与快捷键…",
+                en: "Quick Guide & Shortcuts…",
+                ja: "使い方とショートカット…",
+                ko: "사용 가이드 및 단축키…",
+                es: "Guía rápida y atajos…"
+            ),
             action: #selector(handleShowQuickGuide),
             keyEquivalent: ""
         )
@@ -154,9 +198,15 @@ final class MenuBarController: NSObject {
         menu.addItem(guideItem)
 
         let updateTitle: String = if let release = appState.updateService.availableRelease {
-            "发现新版本 v\(release.version.normalizedString)…"
+            L10n.pick(
+                zh: "发现新版本 v\(release.version.normalizedString)…",
+                en: "Update Available (v\(release.version.normalizedString))…",
+                ja: "アップデートあり (v\(release.version.normalizedString))…",
+                ko: "새 버전 v\(release.version.normalizedString) 업데이트…",
+                es: "Actualización disponible (v\(release.version.normalizedString))…"
+            )
         } else {
-            "检查更新…"
+            L10n.pick(zh: "检查更新…", en: "Check for Updates…", ja: "アップデートを確認…", ko: "업데이트 확인…", es: "Buscar actualizaciones…")
         }
         let updateItem = NSMenuItem(
             title: updateTitle,
@@ -167,7 +217,7 @@ final class MenuBarController: NSObject {
         menu.addItem(updateItem)
 
         let prefsItem = NSMenuItem(
-            title: "偏好设置…",
+            title: L10n.pick(zh: "偏好设置…", en: "Settings…", ja: "設定…", ko: "설정…", es: "Ajustes…"),
             action: #selector(handleOpenSettings),
             keyEquivalent: ","
         )
@@ -177,7 +227,7 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "退出 HoldV",
+            title: L10n.pick(zh: "退出 HoldV", en: "Quit HoldV", ja: "HoldV を終了", ko: "HoldV 종료", es: "Salir de HoldV"),
             action: #selector(handleQuit),
             keyEquivalent: "q"
         )

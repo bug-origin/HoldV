@@ -5,6 +5,30 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.4] - 2026-12-06
+
+### Added
+- **5-Language Native Localization (System Default)**:
+  - Full UI localization for **English**, **Simplified Chinese (简体中文)**, **Japanese (日本語)**, **Korean (한국어)**, and **Spanish (Español)**, following macOS system language automatically by default with an instant in-app language picker in Preferences (no restart needed).
+  - Localized OTP/sensitive-data patterns and Apple Vision display tags across all 5 languages while keeping bilingual search intact.
+- **Double `⌘V` Repeat Paste Dock (`1–999×`) & Adaptive Top-3 Presets**:
+  - Double-tap `⌘V` inside the popup to open a frosted-glass Repeat Count card docked directly beneath Quick Peek; double-tap `⌘V` again (or press `Esc`) to close it cleanly and return focus to search.
+  - Starts with `[5, 10, 100]` presets plus a centered custom count input (up to `999×`), and gradually adapts the 3 quick presets to the counts you enter most often.
+- **Visual Drag-to-Input for Text + Native Drag-Out for Media & Files**:
+  - Dragging text, code, links, colors, or rich text out of HoldV now shows a click-through floating drag pill beside the cursor, dims HoldV out of the way, and on drop automatically focuses and pastes directly into **any** input box (browsers, Electron/WeChat, IDEs, Terminal, Notes — even unfocused inputs where Cocoa text drag fails). Hold `⌥` while dropping for plain text.
+  - Images and files continue using native AppKit `NSDraggingSource` for Finder, Figma, chat attachments, and upload zones.
+- **Interactive Quick Peek Upgrades**:
+  - **Native Mac Image & Video Zoom/Pan**: Trackpad pinch-to-zoom (`CGEventTap` gesture interception without zooming underlying apps), two-finger Smart Zoom, scroll-wheel zoom (respecting macOS Natural Scrolling), 1:1 drag-to-pan (`openHand`/`closedHand`), 100% haptic detent, lazy high-res upgrade up to 600%, 90° image rotation, video playback speed (`0.5×–2×`), and one-click PNG frame capture.
+  - **Interactive Code Formatting & Block Folding**: One-click Format / Minify / Raw toggle and Paste Formatted for JSON, SQL, HTML/XML, CSS, Swift/JS/TS/Go/Rust, Shell/cURL, Python/YAML, plus line numbers and collapsible code blocks.
+  - **Base64 & SVG Image Conversion**: Toggle between rendered image and raw Base64/SVG source, convert & paste as a real image or save PNG to Desktop in one click, plus reverse Image → Base64 Data-URI copy.
+  - **Richer Semantic Previews**: Markdown Preview ↔ Source, JWT Payload ↔ Header, Base64 text Decoded ↔ Raw, clickable CSV cells + Markdown/JSON export, clickable URL query params & KV values, relative timestamps, and Color WCAG contrast badge.
+- **Interactive 3-Page New-User Guide & Shortcut Cheat Sheet**:
+  - Upgraded post-authorization onboarding to a visual 3-page guide (*Summon & Paste*, *Shortcuts Cheat Sheet*, *Drag & Smart Preview*) with physical macOS keycaps, keyboard navigation (`←`/`→`/`↩`/`Esc`), and revisit links from Menu Bar, Popup `•••`, and Preferences.
+
+### Improved
+- **Smooth Dismiss Animations Across All Floating Windows**:
+  - Rebuilt exit transitions for the main history list, Quick Peek, and Repeat Count cards with `window.alphaValue` + single-curve GPU `CALayer.transform` so behind-window vibrancy blur stays intact throughout exit, with reverse-staggered tuck-back on cancel and crisp collapse on paste commit.
+
 ## [1.1.3] - 2026-12-06
 
 ### Improved

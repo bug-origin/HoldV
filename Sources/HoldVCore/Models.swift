@@ -12,25 +12,25 @@ public enum ContentKind: String, Codable, Sendable, CaseIterable, Hashable {
 
     public var displayName: String {
         switch self {
-        case .text: "文本"
-        case .richText: "富文本"
-        case .link: "链接"
-        case .code: "代码"
-        case .color: "颜色"
-        case .image: "图片"
-        case .file: "文件"
+        case .text: L10n.pick(zh: "文本", en: "Text", ja: "テキスト", ko: "텍스트", es: "Texto")
+        case .richText: L10n.pick(zh: "富文本", en: "Rich Text", ja: "リッチテキスト", ko: "서식 있는 텍스트", es: "Texto enriquecido")
+        case .link: L10n.pick(zh: "链接", en: "Link", ja: "リンク", ko: "링크", es: "Enlace")
+        case .code: L10n.pick(zh: "代码", en: "Code", ja: "コード", ko: "코드", es: "Código")
+        case .color: L10n.pick(zh: "颜色", en: "Color", ja: "カラー", ko: "색상", es: "Color")
+        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
+        case .file: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
         }
     }
 
     public var searchAliases: [String] {
         switch self {
-        case .text: ["文本", "text", "plain"]
-        case .richText: ["富文本", "rtf", "html", "rich", "格式"]
-        case .link: ["链接", "网址", "url", "link", "http"]
-        case .code: ["代码", "code", "json", "snippet", "脚本"]
-        case .color: ["颜色", "色值", "color", "hex", "rgb", "hsl"]
-        case .image: ["图片", "截图", "图像", "image", "png", "screenshot"]
-        case .file: ["文件", "路径", "文件夹", "file", "folder", "finder"]
+        case .text: ["文本", "text", "plain", "テキスト", "텍스트", "texto"]
+        case .richText: ["富文本", "rtf", "html", "rich", "格式", "リッチテキスト", "서식", "enriquecido"]
+        case .link: ["链接", "网址", "url", "link", "http", "リンク", "링크", "enlace"]
+        case .code: ["代码", "code", "json", "snippet", "脚本", "コード", "코드", "código"]
+        case .color: ["颜色", "色值", "color", "hex", "rgb", "hsl", "色", "カラー", "색상"]
+        case .image: ["图片", "截图", "图像", "image", "png", "screenshot", "画像", "スクショ", "이미지", "imagen"]
+        case .file: ["文件", "路径", "文件夹", "file", "folder", "finder", "ファイル", "파일", "archivo"]
         }
     }
 
@@ -60,12 +60,12 @@ public enum CategoryFilter: String, Sendable, CaseIterable, Identifiable, Hashab
 
     public var title: String {
         switch self {
-        case .all: "全部"
-        case .pinned: "置顶"
-        case .text: "文本"
-        case .image: "图片"
-        case .file: "文件"
-        case .link: "链接"
+        case .all: L10n.pick(zh: "全部", en: "All", ja: "すべて", ko: "전체", es: "Todo")
+        case .pinned: L10n.pick(zh: "置顶", en: "Pinned", ja: "ピン留め", ko: "고정됨", es: "Fijados")
+        case .text: L10n.pick(zh: "文本", en: "Text", ja: "テキスト", ko: "텍스트", es: "Texto")
+        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
+        case .file: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
+        case .link: L10n.pick(zh: "链接", en: "Link", ja: "リンク", ko: "링크", es: "Enlace")
         }
     }
 
@@ -400,34 +400,36 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
     public var conciseStatText: String {
         switch kind {
         case .image:
-            let dims = if let w = imageWidth, let h = imageHeight { "\(w)×\(h)" } else { "图片" }
+            let dims = if let w = imageWidth, let h = imageHeight { "\(w)×\(h)" } else { ContentKind.image.displayName }
             return "\(dims) · \(ByteCountFormatter.string(fromByteCount: byteSize, countStyle: .file))"
         case .file:
             if filePaths.count > 1 {
-                return "\(filePaths.count) 个项目"
+                return L10n.itemCount(filePaths.count)
             }
             if let cat = singleFileCategory, cat == .folder {
-                return "文件夹"
+                return FilePreviewCategory.folder.displayBadge
             }
             if byteSize > 0 {
                 return ByteCountFormatter.string(fromByteCount: byteSize, countStyle: .file)
             }
-            return singleFileCategory?.displayBadge ?? "文件"
+            return singleFileCategory?.displayBadge ?? ContentKind.file.displayName
         case .color:
-            return colorDescriptor?.hexString ?? "颜色"
+            return colorDescriptor?.hexString ?? ContentKind.color.displayName
         case .link:
-            return parsedURL?.host ?? "链接"
+            return parsedURL?.host ?? ContentKind.link.displayName
         case .richText:
-            return "富文本 · \(plainText.count) 字"
+            return "\(ContentKind.richText.displayName) · \(L10n.charCount(plainText.count))"
         case .code:
             let lines = plainText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-            return lines > 1 ? "代码 · \(lines) 行" : "代码 · \(plainText.count) 字"
+            return lines > 1
+                ? "\(ContentKind.code.displayName) · \(L10n.lineCount(lines))"
+                : "\(ContentKind.code.displayName) · \(L10n.charCount(plainText.count))"
         case .text:
             let lines = plainText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
             if lines > 1 {
-                return "\(plainText.count) 字 · \(lines) 行"
+                return "\(L10n.charCount(plainText.count)) · \(L10n.lineCount(lines))"
             }
-            return "\(plainText.count) 字"
+            return L10n.charCount(plainText.count)
         }
     }
 }
@@ -485,15 +487,15 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
 
     public var displayBadge: String {
         switch self {
-        case .image: "图片"
-        case .video: "视频"
-        case .audio: "音频"
+        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
+        case .video: L10n.pick(zh: "视频", en: "Video", ja: "動画", ko: "비디오", es: "Video")
+        case .audio: L10n.pick(zh: "音频", en: "Audio", ja: "オーディオ", ko: "오디오", es: "Audio")
         case .pdf: "PDF"
-        case .textCode: "文本文件"
-        case .folder: "文件夹"
-        case .archive: "压缩包"
-        case .document: "文档"
-        case .generic: "文件"
+        case .textCode: L10n.pick(zh: "文本文件", en: "Text File", ja: "テキストファイル", ko: "텍스트 파일", es: "Archivo de texto")
+        case .folder: L10n.pick(zh: "文件夹", en: "Folder", ja: "フォルダ", ko: "폴더", es: "Carpeta")
+        case .archive: L10n.pick(zh: "压缩包", en: "Archive", ja: "アーカイブ", ko: "압축 파일", es: "Archivo comprimido")
+        case .document: L10n.pick(zh: "文档", en: "Document", ja: "書類", ko: "문서", es: "Documento")
+        case .generic: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
         }
     }
 
@@ -502,24 +504,45 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         let resolved = category ?? classify(path: path)
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
         switch ext {
-        case "doc", "docx", "wps": return "Word 文档"
-        case "xls", "xlsx", "et": return "Excel 表格"
-        case "ppt", "pptx", "dps": return "PPT 演示"
-        case "pages": return "Pages 文档"
-        case "numbers": return "Numbers 表格"
-        case "key": return "Keynote 演示"
-        case "pdf": return "PDF 文档"
-        case "rtf", "rtfd": return "富文本文档"
-        case "md", "markdown": return "Markdown"
-        case "csv": return "CSV 表格"
-        case "tsv": return "TSV 表格"
-        case "epub": return "电子书"
-        case "psd", "ai", "sketch", "fig", "xd": return "设计稿"
-        case "usdz", "obj", "stl", "dae": return "3D 模型"
-        case "ttf", "otf", "ttc", "woff", "woff2": return "字体文件"
+        case "doc", "docx", "wps":
+            return L10n.pick(zh: "Word 文档", en: "Word Document", ja: "Word 書類", ko: "Word 문서", es: "Documento Word")
+        case "xls", "xlsx", "et":
+            return L10n.pick(zh: "Excel 表格", en: "Excel Sheet", ja: "Excel スプレッドシート", ko: "Excel 시트", es: "Hoja de Excel")
+        case "ppt", "pptx", "dps":
+            return L10n.pick(zh: "PPT 演示", en: "PowerPoint", ja: "PowerPoint", ko: "PowerPoint", es: "Presentación PPT")
+        case "pages":
+            return L10n.pick(zh: "Pages 文档", en: "Pages Document", ja: "Pages 書類", ko: "Pages 문서", es: "Documento Pages")
+        case "numbers":
+            return L10n.pick(zh: "Numbers 表格", en: "Numbers Sheet", ja: "Numbers スプレッドシート", ko: "Numbers 시트", es: "Hoja de Numbers")
+        case "key":
+            return L10n.pick(zh: "Keynote 演示", en: "Keynote", ja: "Keynote", ko: "Keynote", es: "Presentación Keynote")
+        case "pdf":
+            return L10n.pick(zh: "PDF 文档", en: "PDF Document", ja: "PDF 書類", ko: "PDF 문서", es: "Documento PDF")
+        case "rtf", "rtfd":
+            return L10n.pick(zh: "富文本文档", en: "Rich Text", ja: "リッチテキスト", ko: "리치 텍스트", es: "Texto enriquecido")
+        case "md", "markdown":
+            return "Markdown"
+        case "csv":
+            return L10n.pick(zh: "CSV 表格", en: "CSV Table", ja: "CSV 表", ko: "CSV 표", es: "Tabla CSV")
+        case "tsv":
+            return L10n.pick(zh: "TSV 表格", en: "TSV Table", ja: "TSV 表", ko: "TSV 표", es: "Tabla TSV")
+        case "epub":
+            return L10n.pick(zh: "电子书", en: "eBook", ja: "電子書籍", ko: "전자책", es: "Libro electrónico")
+        case "psd", "ai", "sketch", "fig", "xd":
+            return L10n.pick(zh: "设计稿", en: "Design File", ja: "デザインファイル", ko: "디자인 파일", es: "Archivo de diseño")
+        case "usdz", "obj", "stl", "dae":
+            return L10n.pick(zh: "3D 模型", en: "3D Model", ja: "3D モデル", ko: "3D 모델", es: "Modelo 3D")
+        case "ttf", "otf", "ttc", "woff", "woff2":
+            return L10n.pick(zh: "字体文件", en: "Font File", ja: "フォントファイル", ko: "서체 파일", es: "Archivo de fuente")
         default:
             if resolved == .textCode, let lang = CodeLanguage.from(fileExtension: ext) {
-                return "\(lang.displayName) 文件"
+                return L10n.pick(
+                    zh: "\(lang.displayName) 文件",
+                    en: "\(lang.displayName) File",
+                    ja: "\(lang.displayName) ファイル",
+                    ko: "\(lang.displayName) 파일",
+                    es: "Archivo \(lang.displayName)"
+                )
             }
             return resolved.displayBadge
         }
@@ -584,9 +607,30 @@ public enum PanelPositionMode: String, Codable, Sendable, CaseIterable, Identifi
 
     public var displayName: String {
         switch self {
-        case .atCaretOrCursor: "输入光标处（自动兼容鼠标位置，推荐）"
-        case .nearMouseCursor: "始终跟随鼠标光标"
-        case .screenTopCenter: "屏幕上方居中"
+        case .atCaretOrCursor:
+            L10n.pick(
+                zh: "输入光标处（自动兼容鼠标位置，推荐）",
+                en: "At Text Caret (Fallback to Pointer, Recommended)",
+                ja: "入力カーソル位置（ポインタ自動追従・推奨）",
+                ko: "입력 커서 위치 (마우스 자동 대체, 권장)",
+                es: "En el cursor de texto (o puntero, recomendado)"
+            )
+        case .nearMouseCursor:
+            L10n.pick(
+                zh: "始终跟随鼠标光标",
+                en: "Always Follow Mouse Pointer",
+                ja: "常にマウスポインタに従う",
+                ko: "항상 마우스 포인터 따라가기",
+                es: "Seguir siempre al puntero del ratón"
+            )
+        case .screenTopCenter:
+            L10n.pick(
+                zh: "屏幕上方居中",
+                en: "Top Center of Screen",
+                ja: "画面上部の中央",
+                ko: "화면 상단 중앙",
+                es: "Centro superior de la pantalla"
+            )
         }
     }
 }
@@ -613,15 +657,37 @@ public enum CommandVMode: String, Codable, Sendable, CaseIterable, Identifiable 
 
     public var displayName: String {
         switch self {
-        case .longPress: "短按正常粘贴，长按 ⌘V 弹出历史（推荐）"
-        case .alwaysOpen: "每次按 ⌘V 直接弹出历史小窗"
-        case .disabled: "关闭（仅点击菜单栏图标打开）"
+        case .longPress:
+            L10n.pick(
+                zh: "短按正常粘贴，长按 ⌘V 弹出历史（推荐）",
+                en: "Tap ⌘V to paste, hold ⌘V for history (Recommended)",
+                ja: "短押しで通常ペースト、長押しで履歴を表示（推奨）",
+                ko: "짧게 눌러 붙여넣기, 길게 눌러 기록 열기 (권장)",
+                es: "Toca ⌘V para pegar, mantén ⌘V para historial (Recomendado)"
+            )
+        case .alwaysOpen:
+            L10n.pick(
+                zh: "每次按 ⌘V 直接弹出历史小窗",
+                en: "Always open history popup on ⌘V",
+                ja: "⌘V を押すたびに履歴ポップアップを表示",
+                ko: "⌘V를 누를 때마다 기록 창 열기",
+                es: "Abrir siempre el historial al pulsar ⌘V"
+            )
+        case .disabled:
+            L10n.pick(
+                zh: "关闭（仅点击菜单栏图标打开）",
+                en: "Off (Open from menu bar icon only)",
+                ja: "オフ（メニューバーアイコンからのみ開く）",
+                ko: "끔 (메뉴 막대 아이콘으로만 열기)",
+                es: "Desactivado (abrir solo desde la barra de menús)"
+            )
         }
     }
 }
 
 /// Persisted user preferences.
 public struct AppPreferences: Codable, Equatable, Sendable {
+    public var language: AppLanguage
     public var commandVMode: CommandVMode
     public var commandVLongPressMs: Int
     public var panelPosition: PanelPositionMode
@@ -638,6 +704,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var autoCheckForUpdates: Bool
 
     public init(
+        language: AppLanguage = .system,
         commandVMode: CommandVMode = .longPress,
         commandVLongPressMs: Int = 220,
         panelPosition: PanelPositionMode = .atCaretOrCursor,
@@ -653,6 +720,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         maskSensitiveTokens: Bool = true,
         autoCheckForUpdates: Bool = true
     ) {
+        self.language = language
         self.commandVMode = commandVMode
         self.commandVLongPressMs = commandVLongPressMs
         self.panelPosition = panelPosition
@@ -672,6 +740,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     // Backward-compatible decoding so existing saved preferences smoothly inherit new defaults.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         self.commandVMode = try c.decodeIfPresent(CommandVMode.self, forKey: .commandVMode) ?? .longPress
         self.commandVLongPressMs = try c.decodeIfPresent(Int.self, forKey: .commandVLongPressMs) ?? 220
         self.panelPosition = try c.decodeIfPresent(PanelPositionMode.self, forKey: .panelPosition) ?? .atCaretOrCursor

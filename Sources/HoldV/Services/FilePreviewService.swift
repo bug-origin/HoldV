@@ -404,7 +404,7 @@ final class FilePreviewService {
                 path: path,
                 exists: false,
                 category: .generic,
-                detailedBadge: "文件已移动",
+                detailedBadge: L10n.pick(zh: "文件已移动", en: "File Moved", ja: "ファイル移動済み", ko: "파일 이동됨", es: "Archivo movido"),
                 thumbnail: nil,
                 isAnimatedImage: false,
                 isPlayableVideo: false,
@@ -442,7 +442,15 @@ final class FilePreviewService {
                 path: path,
                 exists: true,
                 category: .image,
-                detailedBadge: resolvedInfo.isAnimated ? "动图 \(ext.uppercased())" : detailedBadge,
+                detailedBadge: resolvedInfo.isAnimated
+                    ? L10n.pick(
+                        zh: "动图 \(ext.uppercased())",
+                        en: "Animated \(ext.uppercased())",
+                        ja: "アニメーション \(ext.uppercased())",
+                        ko: "움직이는 \(ext.uppercased())",
+                        es: "Animado \(ext.uppercased())"
+                    )
+                    : detailedBadge,
                 thumbnail: img,
                 isAnimatedImage: resolvedInfo.isAnimated,
                 isPlayableVideo: false,
@@ -795,6 +803,7 @@ final class InlineVideoPlayerController {
     private(set) var player: AVPlayer?
     private(set) var isPlaying: Bool = false
     private(set) var isMuted: Bool = true
+    private(set) var playbackRate: Float = 1.0
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var isReady: Bool = false
@@ -839,6 +848,7 @@ final class InlineVideoPlayerController {
             self.duration = (secs.isFinite && secs > 0) ? secs : 0
             self.currentTime = 0
             self.isMuted = true
+            self.playbackRate = 1.0
             self.isReady = true
             self.isPlaying = true
 
@@ -847,10 +857,14 @@ final class InlineVideoPlayerController {
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: item,
                 queue: .main
-            ) { [weak avPlayer] _ in
+            ) { [weak self, weak avPlayer] _ in
                 MainActor.assumeIsolated {
-                    avPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-                    avPlayer?.play()
+                    guard let avPlayer else { return }
+                    avPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+                    avPlayer.play()
+                    if let rate = self?.playbackRate, rate != 1.0 {
+                        avPlayer.rate = rate
+                    }
                 }
             }
 
@@ -875,8 +889,39 @@ final class InlineVideoPlayerController {
             isPlaying = false
         } else {
             player.play()
+            if playbackRate != 1.0 {
+                player.rate = playbackRate
+            }
             isPlaying = true
         }
+    }
+
+    func cyclePlaybackRate() {
+        let next: Float = switch playbackRate {
+        case ..<0.9: 1.0
+        case ..<1.4: 1.5
+        case ..<1.9: 2.0
+        default: 0.5
+        }
+        playbackRate = next
+        if isPlaying, let player {
+            player.rate = next
+        }
+    }
+
+    /// Captures the current displayed video frame as lossless PNG bytes.
+    func captureCurrentFramePNG() async -> Data? {
+        guard let player, let asset = player.currentItem?.asset else { return nil }
+        let timestamp = player.currentTime()
+        return await Task.detached(priority: .userInitiated) {
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+            guard let cgImage = try? await generator.image(at: timestamp).image else { return nil }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            return rep.representation(using: .png, properties: [:])
+        }.value
     }
 
     func toggleMute() {
@@ -914,6 +959,7 @@ final class InlineVideoPlayerController {
         activePath = nil
         isPlaying = false
         isReady = false
+        playbackRate = 1.0
         currentTime = 0
         duration = 0
     }

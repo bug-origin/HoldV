@@ -4,6 +4,21 @@ import HoldVCore
 import Observation
 import os
 
+enum PanelDropRegion {
+    case outside
+    case searchField
+    case insidePanel
+}
+
+enum PanelDismissStyle {
+    /// Smooth reverse-staggered close animation (Escape, click outside, menu bar toggle, copy-only).
+    case smooth
+    /// Crisp unified close animation (~120ms) that finishes orderOut before posting synthetic Cmd+V.
+    case fastCommit
+    /// Instant orderOut without animation (app suspend / Accessibility alerts).
+    case immediate
+}
+
 @Observable
 final class AppState {
     let repository: ClipboardRepository
@@ -57,13 +72,19 @@ final class AppState {
     var isPanelOpen: Bool = false
     var isCyclingWithModifier: Bool = false
     var isDraggingRow: Bool = false
-    /// Repeat-paste multiplier (`1...50`, resets to `1` every time panel opens/closes).
+    /// Repeat-paste multiplier (`1...RepeatPastePlan.maxRepeatCount`, resets to `1` every time panel opens/closes).
     var pendingRepeatCount: Int = 1
-    /// Shows the ultra-compact bottom repeat stepper strip ONLY when triggered explicitly.
+    /// Draft custom number typed inside the Repeat Count dock.
+    var repeatInputText: String = ""
+    /// Monotonic token to focus the Repeat Count numeric field reliably inside a non-activating NSPanel.
+    var repeatInputFocusTrigger: Int = 0
+    /// Adaptive 3-number repeat-count recommender persisted across launches (`[5, 10, 100]` initially).
+    private(set) var repeatRecommender: RepeatCountRecommender
+    /// Shows the Repeat Count floating card below Quick Peek when triggered explicitly (double ⌘V, menu, or repeat button).
     var isRepeatStripVisible: Bool = false {
         didSet {
             if oldValue != isRepeatStripVisible {
-                onLayoutHeightMightChange?()
+                onRepeatPanelChanged?(isRepeatStripVisible)
             }
         }
     }
@@ -108,12 +129,16 @@ final class AppState {
 
     var searchFocusTrigger: Int = 0
     var keyboardNavigationToken: Int = 0
+    var languageRevision: Int = 0
     var isPointerHoverArmed: Bool = false
 
     // Hooks wired by AppDelegate / FloatingPanelController
-    var onDismissPanel: ((_ immediately: Bool) -> Void)?
+    var onDismissPanel: ((_ style: PanelDismissStyle, _ completion: (() -> Void)?) -> Void)?
     var onLayoutHeightMightChange: (() -> Void)?
     var onQuickPeekChanged: ((Bool) -> Void)?
+    var onRepeatPanelChanged: ((Bool) -> Void)?
+    var onClassifyDropPoint: ((NSPoint) -> PanelDropRegion)?
+    var onDragOutsideChanged: ((Bool) -> Void)?
     var onAcknowledgeSelfWrite: (() -> Void)?
     var onCommandVConfigOrTrustChanged: (() -> Void)?
     var onPauseStateChanged: ((Bool) -> Void)?
@@ -123,6 +148,7 @@ final class AppState {
     var onPresentAccessibilityGuide: (() -> Void)?
     var onPresentQuickGuide: (() -> Void)?
     var onAccessibilityRevoked: (() -> Void)?
+    var onLanguageChanged: (() -> Void)?
     var onShowToast: ((String, String) -> Void)?
 
     private var undoExpirationTask: Task<Void, Never>?
@@ -139,6 +165,8 @@ final class AppState {
         self.autoPasteService = autoPasteService
         self.updateService = UpdateService(preferencesStore: preferencesStore)
         self.preferences = preferencesStore.load()
+        self.repeatRecommender = preferencesStore.loadRepeatRecommender()
+        L10n.setPreference(self.preferences.language)
         self.contentIndexer = MediaContentIndexer { [weak self] result in
             self?.applyIndexedContent(result)
         }
@@ -167,7 +195,16 @@ final class AppState {
             try repository.clearAllContentIndexes()
             reloadFromStore()
             startBackgroundContentBackfill()
-            onShowToast?("已开始后台重新索引图片、视频与文档", "sparkles")
+            onShowToast?(
+                L10n.pick(
+                    zh: "已开始后台重新索引图片、视频与文档",
+                    en: "Re-indexing images, videos, and documents in the background",
+                    ja: "画像・動画・書類の再インデックスを開始しました",
+                    ko: "이미지, 비디오, 문서 백그라운드 재인덱싱을 시작했습니다",
+                    es: "Reindexando imágenes, videos y documentos en segundo plano"
+                ),
+                "sparkles"
+            )
         } catch {
             logger.error("Failed to reset content indexes: \(error.localizedDescription, privacy: .public)")
         }
@@ -275,7 +312,6 @@ final class AppState {
 
         if isPaused { height += 32 }
         if lastDeletedItem != nil { height += 34 }
-        if isRepeatStripVisible { height += 36 }
         if editingAliasItem != nil { height += 38 }
 
         return min(max(height, 104), 446)
@@ -363,6 +399,7 @@ final class AppState {
         isCyclingWithModifier = false
         isDraggingRow = false
         pendingRepeatCount = 1
+        repeatInputText = ""
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
@@ -403,6 +440,7 @@ final class AppState {
         isCyclingWithModifier = false
         isDraggingRow = false
         pendingRepeatCount = 1
+        repeatInputText = ""
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
@@ -434,13 +472,22 @@ final class AppState {
         onCommandVConfigOrTrustChanged?()
     }
 
+    func requestDismissPanel(_ style: PanelDismissStyle, completion: (() -> Void)? = nil) {
+        if let onDismissPanel {
+            onDismissPanel(style, completion)
+        } else {
+            handlePanelDidClose()
+            completion?()
+        }
+    }
+
     func openQuickGuide() {
-        onDismissPanel?(false)
+        requestDismissPanel(.smooth)
         onPresentQuickGuide?()
     }
 
     func openUpdateChecker() {
-        onDismissPanel?(false)
+        requestDismissPanel(.smooth)
         if !updateService.state.isBusy, updateService.availableRelease == nil {
             updateService.checkNow()
         }
@@ -448,7 +495,7 @@ final class AppState {
     }
 
     func beginAccessibilityOnboarding() {
-        onDismissPanel?(false)
+        requestDismissPanel(.smooth)
         if let onPresentAccessibilityGuide {
             onPresentAccessibilityGuide()
             return
@@ -539,11 +586,65 @@ final class AppState {
         isDraggingRow = true
         cancelAutoPeek()
         isQuickPeekVisible = false
+        isRepeatStripVisible = false
     }
 
-    func handleRowDragFinished(item: ClipboardItem, succeeded: Bool) {
+    func handleRowDragOutsideChanged(_ isOutside: Bool) {
+        onDragOutsideChanged?(isOutside)
+    }
+
+    func handleRowDragFinished(_ completion: RowDragCompletion) {
         isDraggingRow = false
-        guard succeeded else { return }
+        onDragOutsideChanged?(false)
+        let item = completion.item
+
+        if completion.succeededNatively {
+            do {
+                _ = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop)
+                reloadFromStore()
+            } catch {
+                logger.error("Failed to mark dragged item used: \(error.localizedDescription, privacy: .public)")
+            }
+            Haptics.commit(enabled: preferences.playHapticFeedback)
+            requestDismissPanel(.smooth)
+            return
+        }
+
+        // 1. If dropped onto HoldV's own search bar, populate the search box cleanly.
+        let region = onClassifyDropPoint?(completion.dropScreenPoint) ?? .outside
+        if region == .searchField {
+            let singleLine = item.plainText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            if !singleLine.isEmpty {
+                searchQuery = String(singleLine.prefix(120))
+                searchFocusTrigger &+= 1
+                Haptics.tap(enabled: preferences.playHapticFeedback)
+            }
+            return
+        }
+
+        // 2. If dropped back inside HoldV's list / companion windows, treat as a cancelled drag.
+        guard region == .outside else { return }
+
+        // 3. Visual-drag-to-paste for text items: looks like native drag-and-drop on screen,
+        //    and on release directly hides HoldV, clicks the exact drop coordinate to focus the
+        //    target `<input>`, and inserts the text via pasteboard + Cmd+V (100% reliable across
+        //    every browser, Electron, WeChat, Terminal, and native macOS text field).
+        guard completion.isVisualTextDrag,
+              AccessibilityService.isTrusted else {
+            return
+        }
+
+        let target = DropTargetInspector.inspectDropTarget(at: completion.dropScreenPoint)
+        guard target.isAllowed else { return }
+
+        let cgPoint = DropTargetInspector.cgPoint(fromAppKit: completion.dropScreenPoint)
+        let asPlainText = completion.optionHeld
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let needsAppActivation = (target.targetPID != nil && target.targetPID != frontmostPID)
+        let focusSettleMs = needsAppActivation ? 115 : 65
+
         do {
             _ = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop)
             reloadFromStore()
@@ -551,11 +652,42 @@ final class AppState {
             logger.error("Failed to mark dragged item used: \(error.localizedDescription, privacy: .public)")
         }
         Haptics.commit(enabled: preferences.playHapticFeedback)
-        handlePanelDidClose()
-        onDismissPanel?(false)
+
+        requestDismissPanel(.immediate) { [weak self] in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(20))
+                AutoPasteService.postLeftClick(at: cgPoint)
+                try? await Task.sleep(for: .milliseconds(focusSettleMs))
+                guard let self else { return }
+                let wrote = self.autoPasteService.writeToPasteboard(
+                    item: item,
+                    blobs: self.repository.blobs,
+                    asPlainText: asPlainText
+                )
+                guard wrote else { return }
+                self.onAcknowledgeSelfWrite?()
+                self.autoPasteService.sendCommandV(afterDelayMilliseconds: 15, repeatCount: 1)
+            }
+        }
     }
 
     // MARK: - Repeat Paste, Custom Alias & Smart Transforms
+
+    var recommendedRepeatCounts: [Int] {
+        repeatRecommender.recommendedCounts
+    }
+
+    /// Parsed custom repeat count from the Repeat Count dock input (if non-empty and >= 1).
+    var parsedRepeatInputCount: Int? {
+        let digits = repeatInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, let value = Int(digits), value >= 1 else { return nil }
+        return min(value, RepeatPastePlan.maxRepeatCount)
+    }
+
+    /// Active repeat count displayed on the primary Paste action inside the Repeat Count dock.
+    var effectiveRepeatStripCount: Int {
+        parsedRepeatInputCount ?? pendingRepeatCount
+    }
 
     func canRepeatPaste(_ item: ClipboardItem, mode: PasteMode = .original) -> Bool {
         RepeatPastePlan.supportsRepeat(
@@ -569,12 +701,25 @@ final class AppState {
 
     func adjustRepeatCount(delta: Int) {
         if delta > 0, let selected = selectedMatch?.item, !canRepeatPaste(selected) {
-            onShowToast?("此格式连续粘贴需开启「选中后自动粘贴」", "info.circle")
+            onShowToast?(
+                L10n.pick(
+                    zh: "此格式连续粘贴需开启「选中后自动粘贴」",
+                    en: "Repeat paste for this format requires Auto-Paste on Select",
+                    ja: "この形式の連続ペーストには「選択時に自動ペースト」が必要です",
+                    ko: "이 형식의 연속 붙여넣기에는 '선택 시 자동 붙여넣기'가 필요합니다",
+                    es: "El pegado repetido de este formato requiere pegado automático"
+                ),
+                "info.circle"
+            )
             return
         }
-        let next = min(max(pendingRepeatCount + delta, 1), 50)
-        if next != pendingRepeatCount {
+        let base = parsedRepeatInputCount ?? pendingRepeatCount
+        let next = min(max(base + delta, 1), RepeatPastePlan.maxRepeatCount)
+        if next != pendingRepeatCount || (isRepeatStripVisible && parsedRepeatInputCount != next) {
             pendingRepeatCount = next
+            if isRepeatStripVisible {
+                repeatInputText = next > 1 ? "\(next)" : ""
+            }
             Haptics.tap(enabled: preferences.playHapticFeedback)
         }
     }
@@ -582,24 +727,60 @@ final class AppState {
     func openRepeatStrip(for item: ClipboardItem? = nil) {
         let target = item ?? selectedMatch?.item
         if let target, !canRepeatPaste(target) {
-            onShowToast?("此格式连续粘贴需开启「选中后自动粘贴」", "info.circle")
+            onShowToast?(
+                L10n.pick(
+                    zh: "此格式连续粘贴需开启「选中后自动粘贴」",
+                    en: "Repeat paste for this format requires Auto-Paste on Select",
+                    ja: "この形式の連続ペーストには「選択時に自動ペースト」が必要です",
+                    ko: "이 형식의 연속 붙여넣기에는 '선택 시 자동 붙여넣기'가 필요합니다",
+                    es: "El pegado repetido de este formato requiere pegado automático"
+                ),
+                "info.circle"
+            )
             return
         }
         if let item {
             selectedItemID = item.id
         }
         editingAliasItem = nil
-        if pendingRepeatCount < 2 {
-            pendingRepeatCount = 2
+        if pendingRepeatCount > 1 && repeatInputText.isEmpty {
+            repeatInputText = "\(pendingRepeatCount)"
         }
+        // Ensure the Content Preview Card is open so the Repeat Count card docks cleanly underneath it
+        if selectedMatch != nil && !isQuickPeekVisible {
+            cancelAutoPeek()
+            isQuickPeekVisible = true
+        }
+        let wasVisible = isRepeatStripVisible
         isRepeatStripVisible = true
+        repeatInputFocusTrigger &+= 1
+        if !wasVisible {
+            Haptics.tap(enabled: preferences.playHapticFeedback)
+        }
     }
 
     func dismissRepeatStrip(resetCount: Bool = true) {
+        let wasVisible = isRepeatStripVisible
         isRepeatStripVisible = false
+        repeatInputText = ""
         if resetCount {
             pendingRepeatCount = 1
         }
+        searchFocusTrigger &+= 1
+        if wasVisible {
+            Haptics.tap(enabled: preferences.playHapticFeedback)
+        }
+    }
+
+    func commitRepeatFromStrip(plainText: Bool = false) {
+        let count = effectiveRepeatStripCount
+        commitSelection(mode: plainText ? .plainText : .original, repeatCount: count)
+    }
+
+    private func recordRepeatCountUsage(_ count: Int) {
+        guard count >= 2 else { return }
+        repeatRecommender.record(count)
+        preferencesStore.saveRepeatRecommender(repeatRecommender)
     }
 
     func beginEditingAlias(for item: ClipboardItem) {
@@ -620,7 +801,18 @@ final class AppState {
             reloadFromStore()
             selectedItemID = target.id
             Haptics.tap(enabled: preferences.playHapticFeedback)
-            onShowToast?(draft.isEmpty ? "已清除别名" : "已设别名「\(draft)」", "tag.fill")
+            onShowToast?(
+                draft.isEmpty
+                    ? L10n.pick(zh: "已清除别名", en: "Alias cleared", ja: "エイリアスを削除しました", ko: "별칭을 지웠습니다", es: "Alias borrado")
+                    : L10n.pick(
+                        zh: "已设别名「\(draft)」",
+                        en: "Alias set to \"\(draft)\"",
+                        ja: "エイリアスを「\(draft)」に設定しました",
+                        ko: "별칭을 '\(draft)'(으)로 설정했습니다",
+                        es: "Alias establecido: «\(draft)»"
+                    ),
+                "tag.fill"
+            )
         } catch {
             logger.error("Failed to save alias: \(error.localizedDescription, privacy: .public)")
         }
@@ -634,8 +826,7 @@ final class AppState {
 
     func commitCompressedImage(_ item: ClipboardItem) {
         guard AccessibilityService.isTrusted else {
-            handlePanelDidClose()
-            onDismissPanel?(true)
+            requestDismissPanel(.immediate)
             onAccessibilityRevoked?()
             return
         }
@@ -643,36 +834,159 @@ final class AppState {
             item: item,
             blobs: repository.blobs
         ) else {
-            onShowToast?("压缩图片失败", "exclamationmark.triangle")
+            onShowToast?(
+                L10n.pick(zh: "压缩图片失败", en: "Failed to compress image", ja: "画像の圧縮に失敗しました", ko: "이미지 압축 실패", es: "No se pudo comprimir la imagen"),
+                "exclamationmark.triangle"
+            )
             return
         }
         onAcknowledgeSelfWrite?()
         Haptics.commit(enabled: preferences.playHapticFeedback)
 
         let sizeStr = ByteCountFormatter.string(fromByteCount: compressedBytes, countStyle: .file)
-        handlePanelDidClose()
-        onDismissPanel?(true)
         if preferences.autoPasteOnSelect {
-            autoPasteService.sendCommandV(afterDelayMilliseconds: 40)
-            onShowToast?("已压缩至 \(sizeStr) 并粘贴", "arrow.down.right.and.arrow.up.left")
+            requestDismissPanel(.fastCommit) { [weak self] in
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20)
+            }
+            onShowToast?(
+                L10n.pick(
+                    zh: "已压缩至 \(sizeStr) 并粘贴",
+                    en: "Compressed to \(sizeStr) & pasted",
+                    ja: "\(sizeStr) に圧縮してペーストしました",
+                    ko: "\(sizeStr)로 압축하여 붙여넣었습니다",
+                    es: "Comprimido a \(sizeStr) y pegado"
+                ),
+                "arrow.down.right.and.arrow.up.left"
+            )
         } else {
-            onShowToast?("已压缩至 \(sizeStr) 并复制", "checkmark.circle.fill")
+            requestDismissPanel(.smooth)
+            onShowToast?(
+                L10n.pick(
+                    zh: "已压缩至 \(sizeStr) 并复制",
+                    en: "Compressed to \(sizeStr) & copied",
+                    ja: "\(sizeStr) に圧縮してコピーしました",
+                    ko: "\(sizeStr)로 압축하여 복사했습니다",
+                    es: "Comprimido a \(sizeStr) y copiado"
+                ),
+                "checkmark.circle.fill"
+            )
         }
     }
 
     func saveImageToDesktop(_ item: ClipboardItem) {
         guard let url = autoPasteService.saveImageToDesktop(item: item, blobs: repository.blobs) else {
-            onShowToast?("保存图片失败", "exclamationmark.triangle")
+            onShowToast?(
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                "exclamationmark.triangle"
+            )
             return
         }
         Haptics.commit(enabled: preferences.playHapticFeedback)
-        onShowToast?("已保存到桌面：\(url.lastPathComponent)", "square.and.arrow.down")
+        onShowToast?(
+            L10n.pick(
+                zh: "已保存到桌面：\(url.lastPathComponent)",
+                en: "Saved to Desktop: \(url.lastPathComponent)",
+                ja: "デスクトップに保存：\(url.lastPathComponent)",
+                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
+                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+            ),
+            "square.and.arrow.down"
+        )
+    }
+
+    /// Converts decoded Base64 / Data-URI / SVG / captured video-frame bytes into a real image and pastes or copies it.
+    func pasteConvertedImage(data: Data, isSVG: Bool, label: String) {
+        guard AccessibilityService.isTrusted else {
+            requestDismissPanel(.immediate)
+            onAccessibilityRevoked?()
+            return
+        }
+        guard autoPasteService.writeImageDataToPasteboard(data, isSVG: isSVG) else {
+            onShowToast?(
+                L10n.pick(zh: "图片转换失败", en: "Image conversion failed", ja: "画像の変換に失敗しました", ko: "이미지 변환 실패", es: "Error al convertir la imagen"),
+                "exclamationmark.triangle"
+            )
+            return
+        }
+        onAcknowledgeSelfWrite?()
+        Haptics.commit(enabled: preferences.playHapticFeedback)
+
+        if preferences.autoPasteOnSelect {
+            requestDismissPanel(.fastCommit) { [weak self] in
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20)
+            }
+            onShowToast?(
+                L10n.pick(
+                    zh: "已转为图片并粘贴",
+                    en: "Converted to image & pasted",
+                    ja: "画像に変換してペーストしました",
+                    ko: "이미지로 변환하여 붙여넣었습니다",
+                    es: "Convertido a imagen y pegado"
+                ),
+                "photo.badge.checkmark"
+            )
+        } else {
+            requestDismissPanel(.smooth)
+            onShowToast?(
+                L10n.pick(
+                    zh: "已复制为图片（\(label)）",
+                    en: "Copied as image (\(label))",
+                    ja: "画像としてコピーしました（\(label)）",
+                    ko: "이미지로 복사됨 (\(label))",
+                    es: "Copiado como imagen (\(label))"
+                ),
+                "photo.badge.checkmark"
+            )
+        }
+    }
+
+    /// Saves decoded Base64 / Data-URI / SVG image bytes straight to ~/Desktop.
+    func saveConvertedImageToDesktop(data: Data, isSVG: Bool, fileExtension: String) {
+        guard let url = autoPasteService.saveRawImageDataToDesktop(
+            data,
+            isSVG: isSVG,
+            suggestedExtension: fileExtension
+        ) else {
+            onShowToast?(
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                "exclamationmark.triangle"
+            )
+            return
+        }
+        Haptics.commit(enabled: preferences.playHapticFeedback)
+        onShowToast?(
+            L10n.pick(
+                zh: "已保存到桌面：\(url.lastPathComponent)",
+                en: "Saved to Desktop: \(url.lastPathComponent)",
+                ja: "デスクトップに保存：\(url.lastPathComponent)",
+                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
+                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+            ),
+            "square.and.arrow.down"
+        )
+    }
+
+    /// Encodes a clipboard image or image file to a Base64 Data-URI string and pastes/copies it.
+    func copyImageAsBase64(_ item: ClipboardItem) {
+        guard let uri = autoPasteService.encodeImageAsBase64DataURI(item: item, blobs: repository.blobs) else {
+            onShowToast?(
+                L10n.pick(
+                    zh: "图片过大或无法编码为 Base64（上限 2.5 MB）",
+                    en: "Image too large or unreadable for Base64 (2.5 MB max)",
+                    ja: "画像が大きすぎるため Base64 化できません（上限 2.5 MB）",
+                    ko: "이미지가 너무 크거나 Base64로 인코딩할 수 없습니다 (최대 2.5 MB)",
+                    es: "Imagen demasiado grande para Base64 (máx. 2.5 MB)"
+                ),
+                "exclamationmark.triangle"
+            )
+            return
+        }
+        pasteCustomText(uri, label: "Base64")
     }
 
     func openExternalURLString(_ raw: String) {
         guard let url = ContentClassifier.parseURL(raw) else { return }
-        handlePanelDidClose()
-        onDismissPanel?(false)
+        requestDismissPanel(.smooth)
         NSWorkspace.shared.open(url)
     }
 
@@ -692,13 +1006,13 @@ final class AppState {
     func commit(item: ClipboardItem, mode: PasteMode, repeatCount: Int? = nil) {
         // HoldV requires Accessibility permission; if revoked at runtime, immediately return to setup.
         guard AccessibilityService.isTrusted else {
-            handlePanelDidClose()
-            onDismissPanel?(true)
+            requestDismissPanel(.immediate)
             onAccessibilityRevoked?()
             return
         }
 
-        let requestedCount = min(max(repeatCount ?? pendingRepeatCount, 1), 50)
+        let defaultCount = isRepeatStripVisible ? effectiveRepeatStripCount : pendingRepeatCount
+        let requestedCount = min(max(repeatCount ?? defaultCount, 1), RepeatPastePlan.maxRepeatCount)
         let shouldWritePlainText = (mode == .plainText)
 
         let plan = RepeatPastePlan.resolve(
@@ -726,8 +1040,21 @@ final class AppState {
         }
 
         guard wrote else {
-            onShowToast?("内容文件已不可用", "exclamationmark.triangle")
+            onShowToast?(
+                L10n.pick(
+                    zh: "内容文件已不可用",
+                    en: "Item file is no longer available",
+                    ja: "ファイルが見つかりません",
+                    ko: "항목 파일을 더 이상 사용할 수 없습니다",
+                    es: "El archivo ya no está disponible"
+                ),
+                "exclamationmark.triangle"
+            )
             return
+        }
+
+        if requestedCount >= 2 && !plan.downgradedFromRepeat {
+            recordRepeatCountUsage(requestedCount)
         }
 
         onAcknowledgeSelfWrite?()
@@ -741,22 +1068,46 @@ final class AppState {
 
         Haptics.commit(enabled: preferences.playHapticFeedback)
 
-        handlePanelDidClose()
-        onDismissPanel?(true)
-
         if plan.syntheticPasteCount > 0 {
-            autoPasteService.sendCommandV(afterDelayMilliseconds: 40, repeatCount: plan.syntheticPasteCount)
-            if plan.syntheticPasteCount > 1 {
-                onShowToast?("正在连续粘贴 \(plan.syntheticPasteCount) 次", "repeat")
+            let syntheticCount = plan.syntheticPasteCount
+            requestDismissPanel(.fastCommit) { [weak self] in
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20, repeatCount: syntheticCount)
+            }
+            if syntheticCount > 1 {
+                onShowToast?(
+                    L10n.pick(
+                        zh: "正在连续粘贴 \(syntheticCount) 次",
+                        en: "Pasting \(syntheticCount)× in a row",
+                        ja: "\(syntheticCount) 回連続ペースト中",
+                        ko: "\(syntheticCount)회 연속 붙여넣는 중",
+                        es: "Pegando \(syntheticCount) veces seguidas"
+                    ),
+                    "repeat"
+                )
             }
         } else {
+            requestDismissPanel(.smooth)
             let msg: String
             if plan.deliveredCopies > 1 {
-                msg = "已复制 \(plan.deliveredCopies) 份到剪贴板"
+                msg = L10n.pick(
+                    zh: "已复制 \(plan.deliveredCopies) 份到剪贴板",
+                    en: "Copied \(plan.deliveredCopies) copies to clipboard",
+                    ja: "クリップボードに \(plan.deliveredCopies) 件コピーしました",
+                    ko: "클립보드에 \(plan.deliveredCopies)개 복사됨",
+                    es: "Se copiaron \(plan.deliveredCopies) copias al portapapeles"
+                )
             } else if plan.downgradedFromRepeat {
-                msg = "已复制 1 份（此格式连贴需开启「选中后自动粘贴」）"
+                msg = L10n.pick(
+                    zh: "已复制 1 份（此格式连贴需开启「选中后自动粘贴」）",
+                    en: "Copied 1 copy (repeat paste for this format requires Auto-Paste)",
+                    ja: "1 件コピーしました（連続ペーストには自動ペーストが必要です）",
+                    ko: "1개 복사됨 (이 형식의 연속 붙여넣기는 자동 붙여넣기 필요)",
+                    es: "Se copió 1 copia (el pegado repetido requiere pegado automático)"
+                )
             } else {
-                msg = shouldWritePlainText ? "已复制纯文本" : "已复制到剪贴板"
+                msg = shouldWritePlainText
+                    ? L10n.pick(zh: "已复制纯文本", en: "Copied plain text", ja: "プレーンテキストをコピーしました", ko: "일반 텍스트로 복사됨", es: "Texto sin formato copiado")
+                    : L10n.pick(zh: "已复制到剪贴板", en: "Copied to clipboard", ja: "クリップボードにコピーしました", ko: "클립보드에 복사됨", es: "Copiado al portapapeles")
             }
             onShowToast?(msg, "checkmark.circle.fill")
         }
@@ -766,13 +1117,21 @@ final class AppState {
         autoPasteService.writeRawString(text)
         onAcknowledgeSelfWrite?()
         Haptics.tap(enabled: preferences.playHapticFeedback)
-        onShowToast?("已复制 \(label)", "checkmark.circle.fill")
+        onShowToast?(
+            L10n.pick(
+                zh: "已复制 \(label)",
+                en: "Copied \(label)",
+                ja: "\(label)をコピーしました",
+                ko: "\(label) 복사됨",
+                es: "Copiado: \(label)"
+            ),
+            "checkmark.circle.fill"
+        )
     }
 
     func pasteCustomText(_ text: String, label: String) {
         guard AccessibilityService.isTrusted else {
-            handlePanelDidClose()
-            onDismissPanel?(true)
+            requestDismissPanel(.immediate)
             onAccessibilityRevoked?()
             return
         }
@@ -780,12 +1139,22 @@ final class AppState {
         onAcknowledgeSelfWrite?()
         Haptics.commit(enabled: preferences.playHapticFeedback)
 
-        handlePanelDidClose()
-        onDismissPanel?(true)
         if preferences.autoPasteOnSelect {
-            autoPasteService.sendCommandV(afterDelayMilliseconds: 40)
+            requestDismissPanel(.fastCommit) { [weak self] in
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20)
+            }
         } else {
-            onShowToast?("已复制 \(label)", "checkmark.circle.fill")
+            requestDismissPanel(.smooth)
+            onShowToast?(
+                L10n.pick(
+                    zh: "已复制 \(label)",
+                    en: "Copied \(label)",
+                    ja: "\(label)をコピーしました",
+                    ko: "\(label) 복사됨",
+                    es: "Copiado: \(label)"
+                ),
+                "checkmark.circle.fill"
+            )
         }
     }
 
@@ -832,6 +1201,7 @@ final class AppState {
 
             if cachedMatches.isEmpty {
                 isQuickPeekVisible = false
+                isRepeatStripVisible = false
             }
 
             Haptics.tap(enabled: preferences.playHapticFeedback)
@@ -865,7 +1235,16 @@ final class AppState {
             FilePreviewService.shared.clearCache()
             TextPreviewCache.shared.clearCache()
             reloadFromStore()
-            onShowToast?("已清空未置顶历史（置顶项已保留）", "trash")
+            onShowToast?(
+                L10n.pick(
+                    zh: "已清空未置顶历史（置顶项已保留）",
+                    en: "Cleared unpinned history (pinned items kept)",
+                    ja: "ピン留め以外の履歴を削除しました（ピン留めは保持）",
+                    ko: "고정되지 않은 기록을 지웠습니다 (고정 항목 유지)",
+                    es: "Historial sin fijar borrado (fijados conservados)"
+                ),
+                "trash"
+            )
         } catch {
             logger.error("Failed to clear unpinned history: \(error.localizedDescription, privacy: .public)")
         }
@@ -876,8 +1255,7 @@ final class AppState {
         switch item.kind {
         case .link:
             if let url = item.parsedURL {
-                handlePanelDidClose()
-                onDismissPanel?(false)
+                requestDismissPanel(.smooth)
                 NSWorkspace.shared.open(url)
             }
         case .file:
@@ -885,8 +1263,7 @@ final class AppState {
                 .filter { FileManager.default.fileExists(atPath: $0) }
                 .map { URL(fileURLWithPath: $0) }
             if !existingURLs.isEmpty {
-                handlePanelDidClose()
-                onDismissPanel?(false)
+                requestDismissPanel(.smooth)
                 NSWorkspace.shared.activateFileViewerSelecting(existingURLs)
             }
         default:
@@ -899,15 +1276,22 @@ final class AppState {
         onPauseStateChanged?(isPaused)
         Haptics.tap(enabled: preferences.playHapticFeedback)
         if isPaused {
-            onShowToast?("已暂停剪贴板记录", "pause.circle.fill")
+            onShowToast?(
+                L10n.pick(zh: "已暂停剪贴板记录", en: "Clipboard recording paused", ja: "クリップボード記録を一時停止しました", ko: "클립보드 기록 일시 중지됨", es: "Registro del portapapeles pausado"),
+                "pause.circle.fill"
+            )
         } else {
-            onShowToast?("已恢复剪贴板记录", "play.circle.fill")
+            onShowToast?(
+                L10n.pick(zh: "已恢复剪贴板记录", en: "Clipboard recording resumed", ja: "クリップボード記録を再開しました", ko: "클립보드 기록 재개됨", es: "Registro del portapapeles reanudado"),
+                "play.circle.fill"
+            )
         }
     }
 
     // MARK: - Preferences Updates
 
     func updatePreferences(_ mutate: (inout AppPreferences) -> Void) {
+        let oldLanguage = preferences.language
         let oldCommandVMode = preferences.commandVMode
         let oldMax = preferences.maxHistoryCount
         let oldRetention = preferences.retentionDays
@@ -917,13 +1301,23 @@ final class AppState {
         mutate(&preferences)
         preferencesStore.save(preferences)
 
+        let languageChanged = preferences.language != oldLanguage
+        if languageChanged {
+            L10n.setPreference(preferences.language)
+            TextPreviewCache.shared.clearCache()
+            FilePreviewService.shared.clearCache()
+            itemsVersion &+= 1
+            languageRevision &+= 1
+            updateService.languageRevision &+= 1
+        }
+
         if preferences.commandVMode != oldCommandVMode {
             onCommandVConfigOrTrustChanged?()
         }
         if preferences.maxHistoryCount != oldMax || preferences.retentionDays != oldRetention {
             try? repository.applyRetention(preferences: preferences)
             reloadFromStore()
-        } else if preferences.maskSensitiveTokens != oldMask {
+        } else if preferences.maskSensitiveTokens != oldMask || languageChanged {
             rebuildSearchCache(preferFirstSelection: false)
         }
         if preferences.enableMediaContentIndexing != oldIndexing {
@@ -932,6 +1326,9 @@ final class AppState {
             } else {
                 contentIndexer?.stop()
             }
+        }
+        if languageChanged {
+            onLanguageChanged?()
         }
     }
 

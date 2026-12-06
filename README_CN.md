@@ -8,13 +8,14 @@
     <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-000000" alt="Apple Silicon" />
     <img src="https://img.shields.io/badge/License-MIT-3B82F6" alt="MIT License" />
   </p>
-  <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
+  <p><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://holdv.app">holdv.app</a></p>
 </div>
 
 HoldV 是一个常驻菜单栏的 macOS 剪贴板历史工具，用来保存你复制过的文字、图片和文件，需要时快速找回粘贴。
 
-- **体积很小**：DMG 安装包约 1.9 MB，安装后应用本体约 6.4 MB。
+- **体积很小**：DMG 安装包约 2.3 MB，安装后应用本体约 8.7 MB。
 - **纯原生 Swift**：使用 Swift + AppKit + SwiftUI 编写，没有任何第三方依赖。
+- **内置 5 国语言**：支持简体中文、English、日本語、한국어、Español，默认自动跟随系统语言。
 - **完全离线**：所有剪贴板记录、缩略图和识别索引都只保存在本机，不上传任何数据。（应用内附带可选的 GitHub 版本更新检查，可在设置里关闭。）
 - **使用简单，没有学习成本**：不用记新快捷键。短按 `⌘V` 照常粘贴最新内容，长按 `⌘V`（约 0.22 秒）在光标旁弹出历史列表，点一下或松手就贴。
 
@@ -26,11 +27,11 @@ HoldV 是一个常驻菜单栏的 macOS 剪贴板历史工具，用来保存你�
 
 ### 直接下载安装包
 
-前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) 下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.3-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。后续版本可直接在应用内通过 GitHub Releases 一键更新。
+前往 [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest)（或官网 [holdv.app](https://holdv.app)）下载经过 Apple Developer ID 签名与公证的 **`HoldV-1.1.4-arm64.dmg`**，打开后拖进「应用程序」文件夹即可。后续版本可直接在应用内通过 GitHub Releases 一键更新。
 
 ### 首次打开设置
 
-HoldV 需要 macOS「辅助功能」权限来区分短按/长按 `⌘V`、读取输入光标位置并执行自动粘贴。首次启动后会弹出引导窗口，按提示打开开关或把 HoldV 图标拖进系统设置列表即可生效，无需重启。
+HoldV 需要 macOS「辅助功能」权限来区分短按/长按 `⌘V`、读取输入光标位置并执行自动粘贴。首次启动后会弹出引导窗口，按提示打开开关或把 HoldV 图标拖进系统设置列表即可生效，无需重启；授权完成后自动展示 3 页互动式新手引导与快捷键速查卡（后续可随时在菜单栏、弹窗 `•••` 或设置中重看）。
 
 ### 从源码编译
 
@@ -57,8 +58,8 @@ open build/HoldV.app
 | 连续切换历史条目 | 长按 `⌘V` 呼出后按住 `⌘` 连按 `V`，松开 `⌘` 粘贴 |
 | 粘贴选中项 | 单击、`↩` 或 `⌘1`–`⌘9` |
 | 纯文本粘贴 / 粘贴文件路径 | `⌥+单击`、`⇧↩` 或 `⇧⌘1`–`⇧⌘9` |
-| 连续粘贴多次（2–50 次） | `⌘+` / `⌘-`，或右键「连续粘贴」 |
-| 拖出图片或文件到其他软件 | 按住列表条目直接拖拽 |
+| 连续粘贴多次（`1–999` 次，自适应推荐） | 弹窗内连按两次 `⌘V` 打开/关闭次数卡，`⌘+` / `⌘-`，或右键「连续粘贴」 |
+| 拖拽到任意输入框或软件 | 按住条目直接拖拽（文本松手自动聚焦并输入任意输入框，按住 `⌥` 去格式；图片/文件原生拖放） |
 | 仅复制不粘贴 | `⌘C`（在图片预览里选中文字时会复制选中的实况文本） |
 | 置顶 / 取消置顶 | 点击行内图钉或 `⌘P` |
 | 删除（4.5 秒内可撤销） | `⌘⌫`，按 `⌘Z` 撤销 |
@@ -70,11 +71,11 @@ open build/HoldV.app
 选中或悬停条目时，旁边会自动显示内容预览：
 
 - **文本与富文本**：保留原格式粘贴，按 `⇧↩` 可去格式粘贴纯文本。
-- **代码与结构化文本**：支持 20 多种常见语言语法高亮（Swift、Python、TypeScript、Go、Rust、SQL、JSON、Shell、YAML、Diff、Dockerfile 等），自动美化压缩 JSON，支持 Markdown、CSV/TSV 表格、JWT 解析、Unix 时间戳转换、`.env` 键值和日志查看。
-- **链接与颜色**：链接显示域名和 Query 参数，颜色支持色块预览和 HEX / RGB / HSL 一键复制。
-- **图片与矢量图**：支持 PNG、JPG、HEIC、WebP、GIF 动图、SVG 和 Base64 Data-URI 图片；预览支持系统实况文本（Live Text）划词复制，右键可压缩为 JPG 粘贴或保存到桌面。
+- **代码与结构化文本**：支持 20 多种常见语言语法高亮（Swift、Python、TypeScript、Go、Rust、SQL、JSON、Shell、YAML、Diff、Dockerfile 等），预览内一键**格式化 / 压缩 / 原文**切换、**代码块折叠展开**与粘贴格式化结果；支持 Markdown 渲染/源码切换、CSV/TSV 表格点选与 Markdown/JSON 导出、JWT 载荷/头部分解、Base64 文本解码、Unix 时间戳、`.env` 键值与日志查看。
+- **链接与颜色**：链接显示域名与可点选 Query 参数，颜色支持色块预览、WCAG 对比度徽章与 HEX / RGB / HSL 一键复制。
+- **图片与矢量图**：支持 PNG、JPG、HEIC、WebP、GIF 动图、SVG 和 Base64 图片；预览支持**触控板双指捏合 / 轻点 / 滚轮缩放（最高 600%）与拖拽平移**、**90° 旋转**、实况文本（Live Text）划词复制、**Base64 / SVG 一键转为真实图片**（及图片反向转 Base64）、压缩为 JPG 粘贴与保存到桌面。
 - **文件、音视频与文档**：
-  - 视频（`MP4` / `MOV` / `MKV` / `WebM` 等）可直接在预览区播放（默认静音，支持暂停、开声和拖进度条）。
+  - 视频（`MP4` / `MOV` / `MKV` / `WebM` 等）可直接在预览区播放（默认静音，支持暂停、开声、进度条、**缩放与拖拽**、**0.5×–2× 倍速播放**和**一键截帧保存 PNG**）。
   - 音频（`MP3` / `M4A` / `WAV` / `FLAC` 等）支持内联试听。
   - PDF 使用原生 `PDFView` 滚动翻页。
   - Word、Excel、PPT、Pages、Numbers、Keynote、PSD、USDZ、字体文件通过系统 Quick Look 预览。

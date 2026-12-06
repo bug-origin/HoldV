@@ -9,10 +9,38 @@ public enum SQLiteStoreError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .openFailed(let msg): "无法打开数据库：\(msg)"
-        case .executeFailed(let msg): "执行 SQL 失败：\(msg)"
-        case .prepareFailed(let msg): "编译 SQL 语句失败：\(msg)"
-        case .stepFailed(let msg): "写入或读取数据失败：\(msg)"
+        case .openFailed(let msg):
+            L10n.pick(
+                zh: "无法打开数据库：\(msg)",
+                en: "Unable to open database: \(msg)",
+                ja: "データベースを開けませんでした：\(msg)",
+                ko: "데이터베이스를 열 수 없습니다: \(msg)",
+                es: "No se pudo abrir la base de datos: \(msg)"
+            )
+        case .executeFailed(let msg):
+            L10n.pick(
+                zh: "执行 SQL 失败：\(msg)",
+                en: "SQL execution failed: \(msg)",
+                ja: "SQL の実行に失敗しました：\(msg)",
+                ko: "SQL 실행 실패: \(msg)",
+                es: "Error al ejecutar SQL: \(msg)"
+            )
+        case .prepareFailed(let msg):
+            L10n.pick(
+                zh: "编译 SQL 语句失败：\(msg)",
+                en: "SQL prepare failed: \(msg)",
+                ja: "SQL ステートメントの準備に失敗しました：\(msg)",
+                ko: "SQL 구문 준비 실패: \(msg)",
+                es: "Error al preparar la consulta SQL: \(msg)"
+            )
+        case .stepFailed(let msg):
+            L10n.pick(
+                zh: "写入或读取数据失败：\(msg)",
+                en: "Database read/write failed: \(msg)",
+                ja: "データの読み書きに失敗しました：\(msg)",
+                ko: "데이터 읽기/쓰기 실패: \(msg)",
+                es: "Error al leer o escribir datos: \(msg)"
+            )
         }
     }
 }

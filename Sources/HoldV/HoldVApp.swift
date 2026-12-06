@@ -84,8 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.commandVInterceptor = cmdV
 
             // Wire callbacks
-            state.onDismissPanel = { [weak panel] immediately in
-                panel?.dismiss(immediately: immediately)
+            state.onDismissPanel = { [weak panel] style, completion in
+                panel?.dismiss(style: style, completion: completion)
             }
             state.onAcknowledgeSelfWrite = { [weak pasteMonitor] in
                 pasteMonitor?.acknowledgeSelfWrite()
@@ -115,6 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             state.onAccessibilityRevoked = { [weak self] in
                 self?.suspendCoreServicesAndRequireAccessibility()
+            }
+            state.onLanguageChanged = { [weak self, weak menuBar, weak settings, weak updateWindow] in
+                menuBar?.updateIcon(pulsing: false)
+                settings?.refreshWindowTitle()
+                updateWindow?.refreshWindowTitle()
+                self?.accessibilityGuide.refreshLanguage()
             }
             state.onShowToast = { [weak self] message, symbol in
                 self?.toastHUD.show(message: message, symbol: symbol)
@@ -153,7 +159,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logger.fault("Fatal startup failure: \(error.localizedDescription, privacy: .public)")
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "HoldV 启动失败"
+            alert.messageText = L10n.pick(
+                zh: "HoldV 启动失败",
+                en: "HoldV Failed to Launch",
+                ja: "HoldV を起動できませんでした",
+                ko: "HoldV 시작 실패",
+                es: "Error al iniciar HoldV"
+            )
             alert.informativeText = error.localizedDescription
             alert.runModal()
             NSApp.terminate(nil)
@@ -225,7 +237,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, let state else { return }
                     state.updateService.checkAutomaticallyIfNeeded(enabled: state.preferences.autoCheckForUpdates) { [weak self] release in
                         self?.toastHUD.show(
-                            message: "发现新版本 v\(release.version.normalizedString) · 可在菜单栏或设置中更新",
+                            message: L10n.pick(
+                                zh: "发现新版本 v\(release.version.normalizedString) · 可在菜单栏或设置中更新",
+                                en: "New version v\(release.version.normalizedString) available · Update from Menu Bar or Settings",
+                                ja: "新バージョン v\(release.version.normalizedString) があります · メニューバーまたは設定から更新できます",
+                                ko: "새 버전 v\(release.version.normalizedString) 사용 가능 · 메뉴 막대 또는 설정에서 업데이트",
+                                es: "Nueva versión v\(release.version.normalizedString) disponible · Actualiza desde la barra o Ajustes"
+                            ),
                             symbol: "arrow.down.circle.fill"
                         )
                     }
@@ -274,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func presentQuickGuide(isRevisit: Bool) {
         guard let state = appState else { return }
-        panelController?.dismiss(immediately: true)
+        panelController?.dismiss(style: .smooth)
 
         accessibilityGuide.presentQuickGuide(
             preferencesStore: state.preferencesStore,
@@ -290,11 +308,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let readyMsg: String
         switch state.preferences.commandVMode {
         case .longPress:
-            readyMsg = "HoldV 已就绪 · 短按 ⌘V 秒贴，长按 ⌘V 呼出历史"
+            readyMsg = L10n.pick(
+                zh: "HoldV 已就绪 · 短按 ⌘V 秒贴，长按 ⌘V 呼出历史",
+                en: "HoldV is ready · Tap ⌘V to paste, hold ⌘V for history",
+                ja: "HoldV 準備完了 · 短押し ⌘V でペースト、長押しで履歴表示",
+                ko: "HoldV 준비 완료 · ⌘V 짧게 눌러 붙여넣기, 길게 눌러 기록 열기",
+                es: "HoldV listo · Toca ⌘V para pegar, mantén ⌘V para el historial"
+            )
         case .alwaysOpen:
-            readyMsg = "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板"
+            readyMsg = L10n.pick(
+                zh: "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板",
+                en: "HoldV is ready · Press ⌘V to open clipboard history",
+                ja: "HoldV 準備完了 · ⌘V でクリップボード履歴を開けます",
+                ko: "HoldV 준비 완료 · ⌘V를 눌러 클립보드 열기",
+                es: "HoldV listo · Pulsa ⌘V para abrir el portapapeles"
+            )
         case .disabled:
-            readyMsg = "HoldV 已就绪 · 点击菜单栏图标即可打开历史"
+            readyMsg = L10n.pick(
+                zh: "HoldV 已就绪 · 点击菜单栏图标即可打开历史",
+                en: "HoldV is ready · Click the menu bar icon to open history",
+                ja: "HoldV 準備完了 · メニューバーアイコンから履歴を開けます",
+                ko: "HoldV 준비 완료 · 메뉴 막대 아이콘을 클릭해 기록 열기",
+                es: "HoldV listo · Haz clic en el icono de la barra de menús"
+            )
         }
         toastHUD.show(message: readyMsg, symbol: "doc.on.clipboard")
     }
