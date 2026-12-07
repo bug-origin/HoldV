@@ -1616,6 +1616,79 @@ button {
 }
 
 /* ==========================================================================
+   Act 2.8: Minimalist Native FAQ Accordion (SEO + AI Answer Engine Ready)
+   ========================================================================== */
+
+.faq-section {
+  padding: 8px 0 72px;
+}
+
+.faq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.faq-item {
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out);
+}
+
+.faq-item[open] {
+  background: #FFFFFF;
+  border-color: rgba(20, 22, 27, 0.12);
+}
+
+.faq-question {
+  list-style: none;
+  cursor: pointer;
+  padding: 18px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  user-select: none;
+}
+
+.faq-question::-webkit-details-marker {
+  display: none;
+}
+
+.faq-plus {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  font-weight: 400;
+  line-height: 1;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 200ms var(--ease-out), color 160ms ease;
+}
+
+.faq-item[open] .faq-plus {
+  transform: rotate(45deg);
+  color: var(--accent);
+}
+
+.faq-answer {
+  margin: 0;
+  padding: 0 22px 20px;
+  max-width: 78ch;
+  font-size: var(--text-body);
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+/* ==========================================================================
    Act 3: Bright Sunlit Closing Card & Quiet Footer
    ========================================================================== */
 
@@ -1716,7 +1789,8 @@ button {
   }
 
   .virtue-card:hover,
-  .shortcut-card:hover {
+  .shortcut-card:hover,
+  .faq-item:hover {
     border-color: rgba(20, 22, 27, 0.13);
   }
 }
@@ -1816,8 +1890,17 @@ button {
     padding: 56px 0 64px;
   }
 
-  .shortcuts-section {
+  .shortcuts-section,
+  .faq-section {
     padding: 4px 0 56px;
+  }
+
+  .faq-question {
+    padding: 16px;
+  }
+
+  .faq-answer {
+    padding: 0 16px 16px;
   }
 
   .shortcut-card {

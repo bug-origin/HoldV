@@ -158,28 +158,42 @@ enum OnboardingStage: Equatable {
     case quickGuide
 }
 
+enum PillDockSide: Equatable {
+    case below
+    case above
+    case right
+    case floating
+}
+
 @Observable
 final class AccessibilityGuideModel {
     var stage: OnboardingStage = .accessibilityRequired
     var guidePage: Int = 0
+    var goingForward: Bool = true
     var isGranted: Bool = AccessibilityService.isTrusted
     var isDragging: Bool = false
     var didOpenSystemSettings: Bool = false
     var launchAtLogin: Bool = false
     var isRevisitMode: Bool = false
     var languageRevision: Int = 0
+
+    // Smart floating helper pill state
+    var pillDockSide: PillDockSide = .below
+    var showSlowGrantRescueLink: Bool = false
+    var isRescueTipExpanded: Bool = false
 }
 
-/// Unified minimalist Onboarding + Accessibility Authorization controller.
+/// Minimalist, visual-first Onboarding & Accessibility Authorization controller.
 ///
-/// HoldV requires Accessibility permission to function (no confusing half-working fallback mode):
-/// - Stage 1 (`.accessibilityRequired`): Clear 2-step setup window explaining why permission is needed
-///   and how to enable it, paired with a compact floating drag pill docked beneath System Settings.
-/// - Stage 2 (`.quickGuide`): Interactive 3-page new-user guide & visual shortcut cheat sheet shown
-///   automatically after first authorization (and always re-accessible from Menu Bar, Panel, or Settings).
+/// - Stage 1 (`.accessibilityRequired`): Dead-simple 1-button Accessibility setup that auto-registers HoldV
+///   into macOS System Settings (`AXIsProcessTrustedWithOptions`), pairs with a live-tracking non-overlapping
+///   floating drag helper pill with directional pointers and Touch ID reassurance, and reveals stale-TCC rescue
+///   only progressively after 12s so first-time users see zero technical clutter.
+/// - Stage 2 (`.quickGuide`): Ultra-smooth 3-card interactive visual walkthrough (zero walls of text).
 final class AccessibilityGuideController: NSObject, NSWindowDelegate {
-    private static let mainWindowSize = NSSize(width: 548, height: 576)
-    private static let dragPillSize = NSSize(width: 336, height: 104)
+    private static let mainWindowSize = NSSize(width: 444, height: 456)
+    private static let dragPillCompactSize = NSSize(width: 356, height: 106)
+    private static let dragPillExpandedSize = NSSize(width: 356, height: 152)
     private static let pillHalo: CGFloat = 16
 
     private var mainWindow: NSWindow?
@@ -191,11 +205,19 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
     private var repositionTask: Task<Void, Never>?
     private var pillDismissWorkItem: DispatchWorkItem?
     private var hasHandledGrant = false
+    private var hasTriggeredSystemPromptThisSession = false
     private var sawSystemSettingsWindow = false
+    private var userManuallyMovedPill = false
+    private var isProgrammaticallyMovingPill = false
+    private var pillShownAt: Date?
 
     private var preferencesStore: PreferencesStore?
     private var onAuthorized: (() -> Void)?
     private var onCompleteOnboarding: (() -> Void)?
+
+    private var currentDragPillCardSize: NSSize {
+        model.isRescueTipExpanded ? Self.dragPillExpandedSize : Self.dragPillCompactSize
+    }
 
     /// Opens the required Accessibility setup window. If already trusted, triggers `onAuthorized` directly.
     func presentAccessibilityRequired(
@@ -233,7 +255,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         startWatchingPermission()
     }
 
-    /// Opens the 3-step minimalist quick-start guide (on first launch after authorization, or revisit).
+    /// Opens the 3-card minimalist quick-start guide (on first launch after authorization, or revisit).
     func presentQuickGuide(
         preferencesStore: PreferencesStore,
         isRevisit: Bool,
@@ -247,6 +269,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
 
         model.stage = .quickGuide
         model.guidePage = 0
+        model.goingForward = true
         model.isGranted = true
         model.isDragging = false
         model.isRevisitMode = isRevisit
@@ -275,19 +298,75 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowDidMove(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === dragPillPanel,
+              !isProgrammaticallyMovingPill,
+              dragPillPanel?.isVisible == true else {
+            return
+        }
+        userManuallyMovedPill = true
+    }
+
     // MARK: - User Actions
 
     private func openSystemSettingsAndDockDragPill() {
         model.didOpenSystemSettings = true
+        model.showSlowGrantRescueLink = false
+        model.isRescueTipExpanded = false
         sawSystemSettingsWindow = false
+        userManuallyMovedPill = false
+        pillShownAt = Date()
 
-        // Trigger macOS System Settings -> Privacy & Security -> Accessibility
-        AccessibilityService.openSystemSettings()
+        // First time in this session, register HoldV directly into macOS Accessibility TCC table
+        // so brand-new users see HoldV already sitting in the list ready to toggle ON!
+        if !hasTriggeredSystemPromptThisSession {
+            hasTriggeredSystemPromptThisSession = true
+            _ = AccessibilityService.requestPromptIfNeeded()
+        }
 
-        // Hide the centered setup window out of the way and dock the compact drag pill right beneath System Settings
+        // Open System Settings → Privacy & Security → Accessibility straight to the front
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            AccessibilityService.openSystemSettings()
+        }
+
         mainWindow?.orderOut(nil)
         showDockedDragPill()
         startWatchingPermission()
+    }
+
+    private func toggleRescueTipExpanded() {
+        model.isRescueTipExpanded.toggle()
+        guard let pill = dragPillPanel, pill.isVisible else { return }
+        let targetCardSize = currentDragPillCardSize
+        let newHeight = targetCardSize.height + Self.pillHalo * 2
+        let newWidth = targetCardSize.width + Self.pillHalo * 2
+        let oldFrame = pill.frame
+        let deltaH = newHeight - oldFrame.height
+        let updatedFrame = NSRect(
+            x: oldFrame.origin.x,
+            y: oldFrame.origin.y - deltaH,
+            width: newWidth,
+            height: newHeight
+        )
+        movePillProgrammatically(pill, to: updatedFrame, animated: true)
+    }
+
+    private func movePillProgrammatically(_ pill: NSPanel, to frame: NSRect, animated: Bool) {
+        isProgrammaticallyMovingPill = true
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.24
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                pill.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.isProgrammaticallyMovingPill = false
+                }
+            }
+        } else {
+            pill.setFrame(frame, display: true)
+            isProgrammaticallyMovingPill = false
+        }
     }
 
     private func returnFromDragPillToSetupWindow() {
@@ -366,35 +445,37 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         return window
     }
 
-    // MARK: - Docked Floating Drag Pill Beneath System Settings
+    // MARK: - Docked Floating Drag Pill Beside / Beneath System Settings
 
     private func showDockedDragPill() {
         let pill = ensureDragPillPanel()
-        let initialFrame = computeWindowFrameBelowSystemSettings()
+        let placement = computeBestPillPlacement()
+        model.pillDockSide = placement.side
         pill.alphaValue = 1.0
-        pill.setFrame(initialFrame, display: true)
+        movePillProgrammatically(pill, to: placement.frame, animated: false)
         pill.orderFrontRegardless()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let misty = pill.contentView as? MistyGlassContainerView {
             misty.resetMotionState()
-            misty.animateEnter(fromTop: false, reduceMotion: reduceMotion)
+            misty.animateEnter(fromTop: placement.side == .above, reduceMotion: reduceMotion)
         }
 
         repositionTask?.cancel()
         repositionTask = Task { [weak self] in
-            for delay in [350, 850, 1500] {
+            for delay in [300, 750, 1400, 2400] {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled, let self, let activePill = self.dragPillPanel, activePill.isVisible else { return }
-                if let targetFrame = self.findWindowFrameDirectlyBelowSystemSettings() {
+                guard !Task.isCancelled, let self,
+                      !self.userManuallyMovedPill,
+                      let activePill = self.dragPillPanel, activePill.isVisible else {
+                    return
+                }
+                if let docked = self.findSmartDockPlacementNearSystemSettings() {
                     self.sawSystemSettingsWindow = true
-                    if abs(activePill.frame.origin.x - targetFrame.origin.x) > 8
-                        || abs(activePill.frame.origin.y - targetFrame.origin.y) > 8 {
-                        await NSAnimationContext.runAnimationGroup { ctx in
-                            ctx.duration = 0.24
-                            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                            activePill.animator().setFrame(targetFrame, display: true)
-                        }
+                    self.model.pillDockSide = docked.side
+                    if abs(activePill.frame.origin.x - docked.frame.origin.x) > 8
+                        || abs(activePill.frame.origin.y - docked.frame.origin.y) > 8 {
+                        self.movePillProgrammatically(activePill, to: docked.frame, animated: true)
                     }
                     break
                 }
@@ -439,9 +520,10 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             return existing
         }
 
+        let cardSize = currentDragPillCardSize
         let windowSize = NSSize(
-            width: Self.dragPillSize.width + Self.pillHalo * 2,
-            height: Self.dragPillSize.height + Self.pillHalo * 2
+            width: cardSize.width + Self.pillHalo * 2,
+            height: cardSize.height + Self.pillHalo * 2
         )
         let p = NSPanel(
             contentRect: NSRect(origin: .zero, size: windowSize),
@@ -457,11 +539,15 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         p.hasShadow = false
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = true
+        p.delegate = self
 
         let view = AccessibilityDragPillView(
             model: model,
             onDragEnded: { [weak self] in
                 self?.checkPermissionBurstAfterDrop()
+            },
+            onToggleRescueTip: { [weak self] in
+                self?.toggleRescueTipExpanded()
             },
             onReopenSettings: {
                 AccessibilityService.openSystemSettings()
@@ -526,12 +612,24 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             return
         }
 
-        // If user closed System Settings without granting, smoothly return to the clear setup window
-        // instead of leaving them stranded in an empty state.
-        guard dragPillPanel?.isVisible == true else { return }
-        let settingsVisible = findWindowFrameDirectlyBelowSystemSettings() != nil
-        if settingsVisible {
+        guard let pill = dragPillPanel, pill.isVisible else { return }
+
+        // Progressive disclosure: only show the subtle "Already ON?" stale-TCC rescue after 12s of waiting
+        if !model.showSlowGrantRescueLink, let shownAt = pillShownAt, Date().timeIntervalSince(shownAt) >= 12 {
+            withAnimation(.easeOut(duration: 0.25)) {
+                model.showSlowGrantRescueLink = true
+            }
+        }
+
+        if let docked = findSmartDockPlacementNearSystemSettings() {
             sawSystemSettingsWindow = true
+            if !userManuallyMovedPill && !model.isDragging && !isProgrammaticallyMovingPill {
+                model.pillDockSide = docked.side
+                if abs(pill.frame.origin.x - docked.frame.origin.x) > 10
+                    || abs(pill.frame.origin.y - docked.frame.origin.y) > 10 {
+                    movePillProgrammatically(pill, to: docked.frame, animated: true)
+                }
+            }
         } else if sawSystemSettingsWindow && !model.isDragging {
             returnFromDragPillToSetupWindow()
         }
@@ -549,7 +647,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         onAuthorized?()
 
         let shouldShowWelcome = !(preferencesStore?.hasCompletedOnboarding ?? true)
-        let delay: TimeInterval = (dragPillPanel?.isVisible == true) ? 0.65 : 0.2
+        let delay: TimeInterval = (dragPillPanel?.isVisible == true) ? 0.55 : 0.35
 
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -557,6 +655,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             if shouldShowWelcome, let store = self.preferencesStore {
                 self.model.stage = .quickGuide
                 self.model.guidePage = 0
+                self.model.goingForward = true
                 self.model.isRevisitMode = false
                 self.model.launchAtLogin = store.isLaunchAtLoginEnabled
                 self.showMainWindow()
@@ -569,25 +668,26 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         return true
     }
 
-    // MARK: - Locate macOS System Settings Window Frame
+    // MARK: - Smart Non-Overlapping Multi-Side Docking Around System Settings
 
-    private func computeWindowFrameBelowSystemSettings() -> NSRect {
-        if let docked = findWindowFrameDirectlyBelowSystemSettings() {
+    private func computeBestPillPlacement() -> (frame: NSRect, side: PillDockSide) {
+        if let docked = findSmartDockPlacementNearSystemSettings() {
             sawSystemSettingsWindow = true
             return docked
         }
+        let cardSize = currentDragPillCardSize
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let cardFrame = NSRect(
-            x: visible.midX - Self.dragPillSize.width / 2,
+            x: visible.midX - cardSize.width / 2,
             y: visible.minY + 96,
-            width: Self.dragPillSize.width,
-            height: Self.dragPillSize.height
+            width: cardSize.width,
+            height: cardSize.height
         )
-        return cardFrame.insetBy(dx: -Self.pillHalo, dy: -Self.pillHalo)
+        return (cardFrame.insetBy(dx: -Self.pillHalo, dy: -Self.pillHalo), .floating)
     }
 
-    private func findWindowFrameDirectlyBelowSystemSettings() -> NSRect? {
+    private func findSmartDockPlacementNearSystemSettings() -> (frame: NSRect, side: PillDockSide)? {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -612,6 +712,8 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             "Ajustes del Sistema", "Preferencias del Sistema"
         ]
 
+        let cardSize = currentDragPillCardSize
+
         for windowInfo in list {
             let owner = windowInfo[kCGWindowOwnerName as String] as? String
             let pid = (windowInfo[kCGWindowOwnerPID as String] as? Int32) ?? -1
@@ -631,31 +733,50 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             let settingsRect = NSRect(x: x, y: appKitY, width: w, height: h)
             let screen = NSScreen.screens.first(where: { $0.frame.intersects(settingsRect) }) ?? primaryScreen
             let visible = screen.visibleFrame
-            let margin: CGFloat = 14
+            let margin: CGFloat = 12
+            let gap: CGFloat = 12
 
-            let desiredX = settingsRect.midX - Self.dragPillSize.width / 2
-            var desiredY = settingsRect.minY - Self.dragPillSize.height - 14
-            if desiredY < visible.minY + margin {
-                desiredY = max(visible.minY + margin, settingsRect.minY + 12)
+            let cardRect: NSRect
+            let side: PillDockSide
+
+            // Priority 1: Directly BELOW System Settings (most intuitive upward drag/look!)
+            let belowY = settingsRect.minY - cardSize.height - gap
+            if belowY >= visible.minY + margin {
+                let desiredX = settingsRect.midX - cardSize.width * 0.5
+                let clampedX = min(max(desiredX, visible.minX + margin), visible.maxX - cardSize.width - margin)
+                cardRect = NSRect(x: clampedX, y: belowY, width: cardSize.width, height: cardSize.height)
+                side = .below
+            }
+            // Priority 2: Directly to the RIGHT of System Settings (ideal on 13"/14" MacBook Air/Pro, never covers +/−!)
+            else if settingsRect.maxX + gap + cardSize.width <= visible.maxX - margin {
+                let desiredY = settingsRect.midY - cardSize.height * 0.5
+                let clampedY = min(max(desiredY, visible.minY + margin), visible.maxY - cardSize.height - margin)
+                cardRect = NSRect(x: settingsRect.maxX + gap, y: clampedY, width: cardSize.width, height: cardSize.height)
+                side = .right
+            }
+            // Priority 3: Directly ABOVE System Settings
+            else if settingsRect.maxY + gap + cardSize.height <= visible.maxY - margin {
+                let desiredX = settingsRect.midX - cardSize.width * 0.5
+                let clampedX = min(max(desiredX, visible.minX + margin), visible.maxX - cardSize.width - margin)
+                cardRect = NSRect(x: clampedX, y: settingsRect.maxY + gap, width: cardSize.width, height: cardSize.height)
+                side = .above
+            }
+            // Priority 4: Clean bottom-right corner (never blocks bottom-left +/− controls!)
+            else {
+                let safeX = visible.maxX - cardSize.width - margin
+                let safeY = visible.minY + margin
+                cardRect = NSRect(x: safeX, y: safeY, width: cardSize.width, height: cardSize.height)
+                side = .floating
             }
 
-            let clampedX = min(max(desiredX, visible.minX + margin), visible.maxX - Self.dragPillSize.width - margin)
-            let clampedY = min(max(desiredY, visible.minY + margin), visible.maxY - Self.dragPillSize.height - margin)
-
-            let cardRect = NSRect(
-                x: clampedX,
-                y: clampedY,
-                width: Self.dragPillSize.width,
-                height: Self.dragPillSize.height
-            )
-            return cardRect.insetBy(dx: -Self.pillHalo, dy: -Self.pillHalo)
+            return (cardRect.insetBy(dx: -Self.pillHalo, dy: -Self.pillHalo), side)
         }
 
         return nil
     }
 }
 
-// MARK: - Centered Minimalist Onboarding & Setup View
+// MARK: - Centered Ultra-Minimalist Onboarding Window Root
 
 private struct OnboardingWindowRootView: View {
     @Bindable var model: AccessibilityGuideModel
@@ -667,6 +788,7 @@ private struct OnboardingWindowRootView: View {
     let onQuit: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let _ = model.languageRevision
@@ -676,11 +798,11 @@ private struct OnboardingWindowRootView: View {
 
             RadialGradient(
                 colors: colorScheme == .dark
-                    ? [Color.accentColor.opacity(0.08), Color.clear]
+                    ? [Color.accentColor.opacity(0.09), Color.clear]
                     : [Color.accentColor.opacity(0.06), Color.clear],
                 center: .top,
-                startRadius: 10,
-                endRadius: 280
+                startRadius: 8,
+                endRadius: 260
             )
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -689,301 +811,249 @@ private struct OnboardingWindowRootView: View {
                 switch model.stage {
                 case .accessibilityRequired:
                     accessibilityStage
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
                 case .quickGuide:
                     quickGuideStage
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: model.stage)
+            .animation(
+                reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.42, bounce: 0.08),
+                value: model.stage
+            )
         }
-        .frame(width: 548, height: 576)
+        .frame(width: 444, height: 456)
     }
 
-    // MARK: - Stage 1: Required Accessibility Setup
+    // MARK: - Stage 1: Dead-Simple 1-Button Accessibility Setup
 
     private var accessibilityStage: some View {
         VStack(spacing: 0) {
-            Spacer().frame(height: 36)
+            Spacer().frame(height: 44)
 
-            // Draggable hero icon + concise headline
-            VStack(spacing: 10) {
-                DraggableAppIconBridge(
-                    onDragStateChanged: { model.isDragging = $0 },
-                    onDragEnded: onDragEnded
-                )
-                .frame(width: 58, height: 58)
-                .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
-                .help(L10n.pick(
-                    zh: "也可直接拖拽此图标到系统设置「辅助功能」列表",
-                    en: "You can also drag this icon directly into System Settings → Accessibility",
-                    ja: "このアイコンを「システム設定 → アクセシビリティ」へ直接ドラッグもできます",
-                    ko: "이 아이콘을 시스템 설정 '손쉬운 사용' 목록으로 직접 드래그할 수도 있습니다",
-                    es: "También puedes arrastrar este icono directamente a Ajustes del Sistema → Accesibilidad"
-                ))
+            DraggableAppIconBridge(
+                onDragStateChanged: { model.isDragging = $0 },
+                onDragEnded: onDragEnded
+            )
+            .frame(width: 68, height: 68)
+            .shadow(color: Color.black.opacity(0.16), radius: 12, y: 5)
 
-                Text(L10n.pick(
-                    zh: "开启辅助功能以使用 HoldV",
-                    en: "Enable Accessibility to Use HoldV",
-                    ja: "HoldV を使うにはアクセシビリティを許可",
-                    ko: "HoldV를 사용하려면 손쉬운 사용 권한이 필요합니다",
-                    es: "Activa Accesibilidad para usar HoldV"
-                ))
-                    .font(.system(size: 18, weight: .bold))
-                    .multilineTextAlignment(.center)
+            Spacer().frame(height: 16)
 
-                Text(L10n.pick(
-                    zh: "HoldV 需要辅助功能来接替长按 ⌘V、定位输入光标并自动上屏。\n全程 100% 本地离线，不联网不上传。",
-                    en: "HoldV needs Accessibility to handle Hold ⌘V, locate your text caret, and auto-paste.\n100% offline on your Mac — nothing ever leaves your device.",
-                    ja: "HoldV は ⌘V 長押し・カーソル位置検出・自動ペーストにアクセシビリティを使用します。\n完全オフライン動作で外部送信は一切ありません。",
-                    ko: "HoldV는 ⌘V 길게 누르기, 커서 위치 감지, 자동 붙여넣기를 위해 손쉬운 사용 권한이 필요합니다.\n100% 로컬 오프라인으로 동작하며 외부 전송은 없습니다.",
-                    es: "HoldV necesita Accesibilidad para detectar ⌘V prolongado, ubicar el cursor y pegar automáticamente.\n100% local y sin conexión; nada sale de tu Mac."
-                ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 28)
+            Text(L10n.pick(
+                zh: "只需一步，开启粘贴权限",
+                en: "One Quick Step to Start",
+                ja: "あと一歩で準備完了",
+                ko: "딱 한 번만 허용하면 시작",
+                es: "Un solo paso para empezar"
+            ))
+            .font(.system(size: 20, weight: .bold))
+            .multilineTextAlignment(.center)
 
-            Spacer().frame(height: 18)
+            Spacer().frame(height: 6)
 
-            // Crisp 2-step guide card
-            VStack(spacing: 0) {
-                setupStepRow(
-                    number: "1",
-                    title: L10n.pick(
-                        zh: "打开「系统设置 → 隐私与安全性 → 辅助功能」",
-                        en: "Open System Settings → Privacy & Security → Accessibility",
-                        ja: "「システム設定 → プライバシーとセキュリティ → アクセシビリティ」を開く",
-                        ko: "'시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용' 열기",
-                        es: "Abre Ajustes del Sistema → Privacidad y seguridad → Accesibilidad"
-                    ),
-                    detail: L10n.pick(
-                        zh: "点击下方按钮直达设置页，并会在系统设置旁浮出迷你拖放卡",
-                        en: "Click the button below to jump straight there — a mini drag helper appears below the window",
-                        ja: "下のボタンで設定画面を直接開き、下に小さなドラッグ補助カードを表示します",
-                        ko: "아래 버튼을 눌러 바로 이동하면 설정 창 아래에 작은 드래그 도우미가 표시됩니다",
-                        es: "Haz clic abajo para ir directo; aparecerá una tarjeta flotante de arrastre debajo"
-                    )
-                )
-                cardDivider
-                setupStepRow(
-                    number: "2",
-                    title: L10n.pick(
-                        zh: "开启 HoldV 开关，或把图标直接拖进列表",
-                        en: "Turn on HoldV, or drag the icon into the list",
-                        ja: "HoldV のスイッチをオンにするか、アイコンをリストへドラッグ",
-                        ko: "HoldV 스위치를 켜거나 아이콘을 목록으로 드래그하세요",
-                        es: "Activa el interruptor de HoldV o arrastra el icono a la lista"
-                    ),
-                    detail: L10n.pick(
-                        zh: "若列表里没有 HoldV，拖动图标松手即可自动添加；开启后立即生效",
-                        en: "If HoldV isn't listed yet, drag & drop the icon to add it — activates immediately",
-                        ja: "リストに HoldV がない場合はアイコンをドロップで追加できます。オンにした瞬間に有効になります",
-                        ko: "목록에 HoldV가 없다면 아이콘을 끌어다 놓으면 자동 추가되며, 켜는 즉시 적용됩니다",
-                        es: "Si HoldV no aparece aún, arrastra el icono para añadirlo; se activará al instante"
-                    )
-                )
-            }
-            .background(cardBackground)
-            .padding(.horizontal, 24)
+            Text(L10n.pick(
+                zh: "让 HoldV 响应长按 ⌘V 并自动粘贴 · 100% 本地不联网",
+                en: "Lets HoldV detect Hold ⌘V & auto-paste · 100% offline",
+                ja: "⌘V 長押しと自動ペーストに必要 · 完全オフライン",
+                ko: "⌘V 길게 누르기와 자동 붙여넣기에 필요 · 100% 오프라인",
+                es: "Permite detectar ⌘V prolongado y pegar · 100% sin conexión"
+            ))
+            .font(.system(size: 12.5))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
 
-            // Concise troubleshooting note for macOS TCC stale entries after app updates
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary.opacity(0.8))
-                    .padding(.top, 1.5)
-                Text(L10n.pick(
-                    zh: "若升级版本后开关已开但仍未生效，在列表中选中 HoldV 点「−」移除，再重新拖入即可。",
-                    en: "If the toggle is already on after an update but still doesn't activate, select HoldV, click \"−\" to remove it, then drag it back in.",
-                    ja: "アップデート後にオンのまま反応しない場合は、リストで HoldV を選んで「−」で削除し、再度ドラッグしてください。",
-                    ko: "업데이트 후 스위치가 켜져 있는데도 작동하지 않으면 목록에서 HoldV를 선택해 '−'로 제거한 뒤 다시 드래그하세요.",
-                    es: "Si tras actualizar el interruptor sigue activo sin surtir efecto, selecciona HoldV, pulsa «−» y vuelve a arrastrarlo."
-                ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.top, 11)
+            Spacer().frame(height: 28)
 
-            Spacer(minLength: 14)
+            // Instant visual hint: miniature macOS Accessibility toggle switching ON (zero reading needed!)
+            OnboardingAccessibilitySwitchDemo(isGranted: model.isGranted)
+                .padding(.horizontal, 36)
 
-            // Primary action bar
-            HStack(spacing: 10) {
-                if model.didOpenSystemSettings {
+            Spacer()
+
+            VStack(spacing: 12) {
+                Button(action: onOpenSystemSettings) {
                     HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(L10n.pick(zh: "等待授权中…", en: "Waiting for permission…", ja: "許可を待機中…", ko: "권한 허용 대기 중…", es: "Esperando permiso…"))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                        if model.didOpenSystemSettings && !model.isGranted {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        }
+                        Text(
+                            model.didOpenSystemSettings
+                                ? L10n.pick(zh: "再次打开系统设置", en: "Reopen System Settings", ja: "システム設定をもう一度開く", ko: "시스템 설정 다시 열기", es: "Reabrir Ajustes")
+                                : L10n.pick(zh: "打开系统设置", en: "Open System Settings", ja: "システム設定を開く", ko: "시스템 설정 열기", es: "Abrir Ajustes del Sistema")
+                        )
+                        .font(.system(size: 13.5, weight: .semibold))
                     }
-                } else {
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+
+                HStack(spacing: 14) {
                     Button(L10n.pick(zh: "退出", en: "Quit", ja: "終了", ko: "종료", es: "Salir")) {
                         onQuit()
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary.opacity(0.75))
 
-                Spacer()
+                    if model.didOpenSystemSettings {
+                        Text("·")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary.opacity(0.4))
 
-                Button(L10n.pick(zh: "访达定位", en: "Show in Finder", ja: "Finder で表示", ko: "Finder에서 보기", es: "Mostrar en Finder")) {
-                    onRevealInFinder()
+                        Button(L10n.pick(zh: "访达定位应用", en: "Show App in Finder", ja: "Finder で表示", ko: "Finder에서 앱 보기", es: "Mostrar en Finder")) {
+                            onRevealInFinder()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .help(L10n.pick(
-                    zh: "在访达中定位 HoldV.app，方便在系统设置点「+」手动添加",
-                    en: "Reveal HoldV.app in Finder if you prefer adding it manually with \"+\"",
-                    ja: "Finder で HoldV.app を表示（「+」から手動追加したい場合に便利です）",
-                    ko: "Finder에서 HoldV.app 위치를 엽니다 ('+'로 직접 추가할 때 유용)",
-                    es: "Muestra HoldV.app en Finder por si prefieres añadirla manualmente con «+»"
-                ))
-
-                Button(action: onOpenSystemSettings) {
-                    Text(
-                        model.didOpenSystemSettings
-                            ? L10n.pick(zh: "重新打开系统设置", en: "Reopen Settings", ja: "設定をもう一度開く", ko: "설정 다시 열기", es: "Reabrir Ajustes")
-                            : L10n.pick(zh: "前往系统设置开启", en: "Open System Settings", ja: "システム設定を開く", ko: "시스템 설정 열기", es: "Abrir Ajustes del Sistema")
-                    )
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .keyboardShortcut(.defaultAction)
+                .frame(height: 16)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 22)
+            .padding(.horizontal, 36)
+            .padding(.bottom, 26)
         }
     }
 
-    // MARK: - Stage 2: Interactive 3-Page New-User Guide & Shortcut Cheat Sheet
-
-    private var guideTabTitles: [String] {
-        [
-            L10n.pick(zh: "呼出与粘贴", en: "Summon & Paste", ja: "呼び出し・貼付", ko: "호출 및 붙여넣기", es: "Abrir y pegar"),
-            L10n.pick(zh: "快捷键速查", en: "Shortcuts", ja: "ショートカット", ko: "단축키 모음", es: "Atajos"),
-            L10n.pick(zh: "拖拽与预览", en: "Drag & Preview", ja: "ドラッグ・プレビュー", ko: "드래그 및 미리보기", es: "Arrastre y vista")
-        ]
-    }
+    // MARK: - Stage 2: 3 Ultra-Smooth Visual Cards (Zero Bloat, 5-Second Mastery!)
 
     private var quickGuideStage: some View {
         let totalPages = 3
         let page = min(max(model.guidePage, 0), totalPages - 1)
+        let springAnim: Animation = reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(duration: 0.44, bounce: 0.08)
+
+        let cardTransition: AnyTransition = reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .move(edge: model.goingForward ? .trailing : .leading)
+                    .combined(with: .opacity)
+                    .combined(with: .scale(scale: 0.96)),
+                removal: .move(edge: model.goingForward ? .leading : .trailing)
+                    .combined(with: .opacity)
+                    .combined(with: .scale(scale: 0.96))
+            )
 
         return VStack(spacing: 0) {
-            Spacer().frame(height: 22)
+            Spacer().frame(height: 28)
 
-            // Header badge + title + interactive segmented page switcher
-            VStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: model.isRevisitMode ? "keyboard" : "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(model.isRevisitMode ? Color.accentColor : Color.green)
-                    Text(
-                        model.isRevisitMode
-                            ? L10n.pick(zh: "新手引导与快捷键", en: "Quick Guide & Shortcuts", ja: "ガイドとショートカット", ko: "가이드 및 단축키", es: "Guía y atajos")
-                            : L10n.pick(zh: "辅助功能已就绪", en: "Accessibility Ready", ja: "アクセシビリティ準備完了", ko: "손쉬운 사용 준비 완료", es: "Accesibilidad lista")
-                    )
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(model.isRevisitMode ? Color.accentColor : Color.green)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3.5)
-                .background((model.isRevisitMode ? Color.accentColor : Color.green).opacity(0.12), in: Capsule())
-
-                Text(guideHeadline(for: page))
-                    .font(.system(size: 18.5, weight: .bold))
-                    .multilineTextAlignment(.center)
-
-                // Segmented 3-step selector (clickable to jump directly between tabs)
-                HStack(spacing: 3) {
-                    ForEach(0..<totalPages, id: \.self) { idx in
-                        let selected = (idx == page)
-                        Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                model.guidePage = idx
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text("\(idx + 1)")
-                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(selected ? Color.white : Color.secondary.opacity(0.8))
-                                    .frame(width: 15, height: 15)
-                                    .background(
-                                        selected ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
-                                        in: Circle()
-                                    )
-                                Text(guideTabTitles[idx])
-                                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? Color.primary : Color.secondary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                selected
-                                    ? (colorScheme == .dark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
-                                    : Color.clear,
-                                in: Capsule()
-                            )
+            // Minimal Apple-style animated progress dots (clickable to jump smoothly)
+            HStack(spacing: 6) {
+                ForEach(0..<totalPages, id: \.self) { idx in
+                    let active = (idx == page)
+                    Button {
+                        guard idx != page else { return }
+                        model.goingForward = idx > page
+                        withAnimation(springAnim) {
+                            model.guidePage = idx
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        Capsule()
+                            .fill(
+                                active
+                                    ? Color.accentColor
+                                    : Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                            )
+                            .frame(width: active ? 22 : 6.5, height: 6.5)
+                            .contentShape(Rectangle().inset(by: -6))
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(3)
-                .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055), in: Capsule())
-                .padding(.top, 2)
             }
-            .padding(.horizontal, 24)
+            .animation(springAnim, value: page)
 
-            Spacer().frame(height: 14)
-
-            // Active page content (fits without scrolling in default locales; safely scrollable for verbose locales)
-            ScrollView(.vertical, showsIndicators: false) {
+            // Animated visual hero + 1-line title + 1-line subtitle
+            ZStack {
                 Group {
                     switch page {
                     case 0:
-                        summonAndPastePage
-                            .transition(.opacity)
+                        onboardingCard(
+                            hero: OnboardingHoldVHero(),
+                            title: L10n.pick(
+                                zh: "长按 ⌘V，历史就出来",
+                                en: "Hold ⌘V for History",
+                                ja: "⌘V 長押しで履歴を表示",
+                                ko: "⌘V 길게 눌러 기록 열기",
+                                es: "Mantén ⌘V para el historial"
+                            ),
+                            subtitle: L10n.pick(
+                                zh: "短按照常粘贴 · 长按 0.2 秒在光标旁浮出历史",
+                                en: "Tap to paste as usual · Hold 0.2s right at your cursor",
+                                ja: "短押しは通常貼付 · 0.2秒長押しでカーソル横に表示",
+                                ko: "짧게 누르면 일반 붙여넣기 · 0.2초 길게 누르면 바로 열림",
+                                es: "Toque para pegar normal · Mantén 0.2s junto al cursor"
+                            )
+                        )
+                        .id("page-0")
+                        .transition(cardTransition)
+
                     case 1:
-                        shortcutsCheatSheetPage
-                            .transition(.opacity)
+                        onboardingCard(
+                            hero: OnboardingNotchDragHero(),
+                            title: L10n.pick(
+                                zh: "点选、拖出，或划向刘海",
+                                en: "Click, Drag, or Hover Notch",
+                                ja: "クリック・ドラッグ・ノッチから",
+                                ko: "클릭, 드래그, 또는 노치로",
+                                es: "Clic, arrastra o pasa por el notch"
+                            ),
+                            subtitle: L10n.pick(
+                                zh: "点击或拖到任意窗口即粘贴，划到顶部刘海随时存取",
+                                en: "Click or drag into any app, or hover the top notch anytime",
+                                ja: "クリックやドラッグで即貼付、上部ノッチからも自在に操作",
+                                ko: "클릭·드래그로 바로 붙여넣고, 상단 노치에서도 꺼내 쓰세요",
+                                es: "Haz clic o arrastra a cualquier app, o abre desde el notch"
+                            )
+                        )
+                        .id("page-1")
+                        .transition(cardTransition)
+
                     default:
-                        dragAndPreviewTipsPage
-                            .transition(.opacity)
+                        onboardingCard(
+                            hero: OnboardingMagicPreviewHero(),
+                            title: L10n.pick(
+                                zh: "悬停预览，顺手处理",
+                                en: "Hover for Instant Magic",
+                                ja: "ホバーしてそのまま加工",
+                                ko: "미리보기에서 바로 편집",
+                                es: "Vista previa con magia al instante"
+                            ),
+                            subtitle: L10n.pick(
+                                zh: "一键抠图、隐私打码、离线翻译，全程本地零联网",
+                                en: "Cutout stickers, privacy blur & offline translate — 100% local",
+                                ja: "切り抜き・プライバシー保護・オフライン翻訳も完全ローカル",
+                                ko: "누끼 스티커·자동 모자이크·오프라인 번역 모두 100% 로컬",
+                                es: "Recorte, censura inteligente y traducción — 100% sin conexión"
+                            )
+                        )
+                        .id("page-2")
+                        .transition(cardTransition)
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 2)
-                .animation(.easeOut(duration: 0.16), value: page)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
-            // Subtle keyboard navigation hints (← / → switch pages, Esc closes)
+            // Hidden keyboard navigation (← / → switch pages, Esc closes)
             HStack(spacing: 0) {
                 Button("") {
                     guard page > 0 else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        model.guidePage = page - 1
-                    }
+                    model.goingForward = false
+                    withAnimation(springAnim) { model.guidePage = page - 1 }
                 }
                 .keyboardShortcut(.leftArrow, modifiers: [])
 
                 Button("") {
                     guard page < totalPages - 1 else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        model.guidePage = page + 1
-                    }
+                    model.goingForward = true
+                    withAnimation(springAnim) { model.guidePage = page + 1 }
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [])
 
@@ -997,523 +1067,667 @@ private struct OnboardingWindowRootView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
 
-            // Footer: Launch at login + Back / Next / Done
+            // Clean uncluttered footer
             HStack(spacing: 10) {
-                Toggle(isOn: Binding(
-                    get: { model.launchAtLogin },
-                    set: { onToggleLaunchAtLogin($0) }
-                )) {
-                    Text(L10n.pick(zh: "开机自动启动", en: "Launch at login", ja: "ログイン時に起動", ko: "로그인 시 자동 실행", es: "Abrir al iniciar"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                if page == 0 {
+                    Button(L10n.pick(zh: "跳过", en: "Skip", ja: "スキップ", ko: "건너뛰기", es: "Omitir")) {
+                        onFinishQuickGuide()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                } else if page == totalPages - 1 {
+                    Toggle(isOn: Binding(
+                        get: { model.launchAtLogin },
+                        set: { onToggleLaunchAtLogin($0) }
+                    )) {
+                        Text(L10n.pick(zh: "开机自启", en: "Launch at login", ja: "ログイン時に起動", ko: "로그인 시 실행", es: "Abrir al iniciar"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .toggleStyle(.checkbox)
+                } else {
+                    Button(L10n.pick(zh: "上一步", en: "Back", ja: "戻る", ko: "이전", es: "Atrás")) {
+                        model.goingForward = false
+                        withAnimation(springAnim) { model.guidePage = max(0, page - 1) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
                 }
-                .toggleStyle(.checkbox)
 
                 Spacer()
 
-                if page > 0 {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            model.guidePage = max(0, page - 1)
-                        }
-                    } label: {
-                        Text(L10n.pick(zh: "上一步", en: "Back", ja: "戻る", ko: "이전", es: "Atrás"))
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 4)
+                if page == totalPages - 1 {
+                    Button(L10n.pick(zh: "上一步", en: "Back", ja: "戻る", ko: "이전", es: "Atrás")) {
+                        model.goingForward = false
+                        withAnimation(springAnim) { model.guidePage = page - 1 }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
-                }
 
-                if page < totalPages - 1 {
-                    if model.isRevisitMode {
-                        Button(L10n.pick(zh: "关闭", en: "Close", ja: "閉じる", ko: "닫기", es: "Cerrar")) {
-                            onFinishQuickGuide()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                    }
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            model.guidePage = min(totalPages - 1, page + 1)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(L10n.pick(zh: "下一步", en: "Next", ja: "次へ", ko: "다음", es: "Siguiente"))
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 6)
+                    Button(action: onFinishQuickGuide) {
+                        Text(
+                            model.isRevisitMode
+                                ? L10n.pick(zh: "知道了", en: "Got It", ja: "完了", ko: "확인", es: "Listo")
+                                : L10n.pick(zh: "开始使用", en: "Get Started", ja: "使い始める", ko: "시작하기", es: "Empezar")
+                        )
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
                     .keyboardShortcut(.defaultAction)
                 } else {
-                    Button(action: onFinishQuickGuide) {
-                        Text(
-                            model.isRevisitMode
-                                ? L10n.pick(zh: "完成", en: "Done", ja: "完了", ko: "완료", es: "Listo")
-                                : L10n.pick(zh: "开始使用 HoldV", en: "Start Using HoldV", ja: "HoldV を使い始める", ko: "HoldV 시작하기", es: "Empezar a usar HoldV")
-                        )
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 8)
+                    Button {
+                        model.goingForward = true
+                        withAnimation(springAnim) { model.guidePage = min(totalPages - 1, page + 1) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(L10n.pick(zh: "继续", en: "Continue", ja: "次へ", ko: "계속", es: "Continuar"))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
                     .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 24)
         }
     }
 
-    private func guideHeadline(for page: Int) -> String {
-        switch page {
-        case 0:
-            return L10n.pick(
-                zh: "只记一个动作：长按 ⌘V",
-                en: "One Gesture to Remember: Hold ⌘V",
-                ja: "覚えるのはひとつ：⌘V を長押し",
-                ko: "딱 하나만 기억하세요: ⌘V 길게 누르기",
-                es: "Un solo gesto: mantén pulsado ⌘V"
-            )
-        case 1:
-            return L10n.pick(
-                zh: "弹窗内常用快捷键一览",
-                en: "Keyboard Shortcuts Inside the Popup",
-                ja: "ポップアップ内のショートカット一覧",
-                ko: "팝업 내 주요 단축키 한눈에 보기",
-                es: "Atajos rápidos dentro del panel"
-            )
-        default:
-            return L10n.pick(
-                zh: "拖拽投放与智能预览技巧",
-                en: "Drag-to-Input & Smart Preview Tips",
-                ja: "ドラッグ入力とスマートプレビュー",
-                ko: "드래그 입력 및 스마트 미리보기 팁",
-                es: "Arrastre directo y vista previa inteligente"
-            )
-        }
-    }
-
-    // MARK: - Guide Page 1: Core Summon & Paste
-
-    private var summonAndPastePage: some View {
-        VStack(spacing: 11) {
-            // Visual hero comparing Tap ⌘V vs Hold ⌘V
-            HStack(spacing: 10) {
-                gestureHeroTile(
-                    keys: ["⌘", "V"],
-                    badge: L10n.pick(zh: "短按", en: "Tap", ja: "短押し", ko: "짧게", es: "Toque"),
-                    tint: .secondary,
-                    title: L10n.pick(zh: "原样秒贴", en: "Normal Paste", ja: "通常ペースト", ko: "일반 붙여넣기", es: "Pegado normal"),
-                    subtitle: L10n.pick(zh: "不打扰原有习惯", en: "Zero delay, as usual", ja: "普段通り即ペースト", ko: "기존 습관 그대로", es: "Sin cambios ni retrasos")
-                )
-
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary.opacity(0.45))
-
-                gestureHeroTile(
-                    keys: ["⌘", "V"],
-                    badge: L10n.pick(zh: "长按 0.2s", en: "Hold 0.2s", ja: "長押し 0.2秒", ko: "0.2초 길게", es: "Mantén 0.2s"),
-                    tint: .accentColor,
-                    title: L10n.pick(zh: "呼出历史面板", en: "Open History", ja: "履歴パネルを表示", ko: "기록 패널 열기", es: "Abrir historial"),
-                    subtitle: L10n.pick(zh: "跟随光标立刻浮出", en: "Pops right at your cursor", ja: "カーソル横に即表示", ko: "커서 옆에 바로 표시", es: "Aparece junto al cursor")
-                )
-            }
-
-            // 3 core operation rows with crisp keycaps
-            VStack(spacing: 0) {
-                keycapGuideRow(
-                    keys: ["⌘", "+", "V", "V"],
-                    tint: .blue,
-                    title: L10n.pick(zh: "按住 ⌘ 连按 V 快速切换", en: "Hold ⌘ and tap V to cycle", ja: "⌘ を押したまま V で切替", ko: "⌘ 유지 + V 연타로 빠른 전환", es: "Mantén ⌘ y pulsa V para cambiar"),
-                    detail: L10n.pick(zh: "类似系统 ⌘Tab，选到想要的条目松开 ⌘ 立即粘贴", en: "Just like ⌘Tab — release ⌘ on the item you want to paste it instantly", ja: "⌘Tab のように選び、⌘ を離した瞬間にペーストします", ko: "⌘Tab처럼 선택하고 ⌘를 놓으면 즉시 붙여넣어집니다", es: "Como ⌘Tab: suelta ⌘ sobre el elemento para pegarlo al instante")
-                )
-                keycapCardDivider
-                keycapGuideRow(
-                    keys: ["↑", "↓"],
-                    tint: .indigo,
-                    title: L10n.pick(zh: "直接打字秒搜 · 方向键选条目", en: "Type to search · Arrow keys to navigate", ja: "そのまま入力検索 · 矢印キーで選択", ko: "바로 입력 검색 · 방향키로 이동", es: "Escribe para buscar · Flechas para mover"),
-                    detail: L10n.pick(zh: "支持搜文字、图片 OCR 文字、二维码内容、视频画面与文件名", en: "Searches text, image OCR, QR codes, video frames, and file names offline", ja: "テキスト・画像 OCR・QR・動画・ファイル名をオフライン検索", ko: "텍스트, 이미지 OCR, QR, 비디오 화면, 파일명을 오프라인 검색", es: "Busca texto, OCR de imágenes, QR, videos y nombres de archivo")
-                )
-                keycapCardDivider
-                keycapGuideRow(
-                    keys: ["↩", "/", "⇧↩"],
-                    tint: .teal,
-                    title: L10n.pick(zh: "回车原样粘贴 · ⇧↩ 纯文本 / 路径", en: "Enter to paste · ⇧↩ for plain text / path", ja: "↩ でそのまま貼付 · ⇧↩ でプレーン/パス", ko: "↩ 원본 붙여넣기 · ⇧↩ 일반 텍스트/경로", es: "↩ pega tal cual · ⇧↩ texto plano / ruta"),
-                    detail: L10n.pick(zh: "点击条目或按 ⌘1–⌘9 也可一键秒贴前 9 条（按住 ⌥ 点击同样去格式）", en: "Click any row or press ⌘1–⌘9 for instant paste (Option-click strips formatting)", ja: "クリックや ⌘1–⌘9 でも即貼付（⌥ クリックで書式なし）", ko: "항목 클릭 또는 ⌘1–⌘9로 즉시 붙여넣기 (⌥ 클릭 시 서식 제거)", es: "Haz clic o pulsa ⌘1–⌘9 para pegar al instante (⌥+clic sin formato)")
-                )
-            }
-            .background(cardBackground)
-        }
-    }
-
-    // MARK: - Guide Page 2: Full Keyboard Shortcuts Cheat Sheet
-
-    private var shortcutsCheatSheetPage: some View {
-        let rows: [(keys: [String], title: String, detail: String, tint: Color)] = [
-            (
-                ["⌘V", "×2"],
-                L10n.pick(zh: "连续粘贴次数（开关）", en: "Repeat Paste Count (Toggle)", ja: "連続ペースト回数（開閉）", ko: "연속 붙여넣기 횟수 (열기/닫기)", es: "Pegar repetido (abrir/cerrar)"),
-                L10n.pick(zh: "弹窗内连按两次 ⌘V 唤出 5/10/100/自定义次数，再按两次关闭", en: "Double-tap ⌘V inside popup for 5/10/100 or custom count; double-tap again to close", ja: "⌘V を2回押して 5/10/100・任意回数を設定、もう一度2回で閉じる", ko: "팝업 내 ⌘V 두 번으로 5/10/100·직접 입력, 다시 두 번 누르면 닫힘", es: "Pulsa ⌘V dos veces para 5/10/100 o valor propio; repite para cerrar"),
-                .accentColor
-            ),
-            (
-                ["⌘+", "⌘−"],
-                L10n.pick(zh: "微调连续粘贴次数", en: "Step Repeat Count ±1", ja: "連続ペースト回数を ±1", ko: "연속 붙여넣기 횟수 조절", es: "Ajustar repeticiones ±1"),
-                L10n.pick(zh: "快速加减当前粘贴次数", en: "Increment or decrement repeat count directly", ja: "現在の回数を素早く増減", ko: "현재 횟수를 빠르게 증감", es: "Aumenta o reduce el contador al instante"),
-                .teal
-            ),
-            (
-                ["⌘1", "–", "⌘9"],
-                L10n.pick(zh: "秒贴第 1–9 条", en: "Instant Paste Slot 1–9", ja: "1〜9 件目を即ペースト", ko: "1~9번 항목 즉시 붙여넣기", es: "Pegar elemento 1–9"),
-                L10n.pick(zh: "加按 ⇧ 可纯文本秒贴", en: "Add ⇧ for plain text", ja: "⇧ 追加でプレーンテキスト", ko: "⇧ 추가 시 일반 텍스트", es: "Añade ⇧ para texto sin formato"),
-                .blue
-            ),
-            (
-                ["⌘P"],
-                L10n.pick(zh: "置顶 / 取消置顶", en: "Pin / Unpin Item", ja: "ピン留め / 解除", ko: "고정 / 고정 해제", es: "Fijar / Desfijar"),
-                L10n.pick(zh: "常用内容固定顶部且永不被自动清理", en: "Keep favorites pinned at top permanently", ja: "よく使う項目を先頭に固定・自動削除対象外", ko: "자주 쓰는 항목을 상단에 영구 고정", es: "Mantiene favoritos arriba sin expirar"),
-                .orange
-            ),
-            (
-                ["⌘⌫", "⌘Z"],
-                L10n.pick(zh: "删除条目 / 撤销删除", en: "Delete / Undo Delete", ja: "削除 / 削除を取り消す", ko: "삭제 / 삭제 실행 취소", es: "Eliminar / Deshacer"),
-                L10n.pick(zh: "误删图片或文本可按 ⌘Z 无损恢复", en: "Losslessly restore recently deleted items", ja: "誤削除した画像やテキストを ⌘Z で復元", ko: "실수로 삭제한 항목을 ⌘Z로 무손실 복구", es: "Recupera elementos recién eliminados"),
-                .red
-            ),
-            (
-                ["⌘C"],
-                L10n.pick(zh: "仅复制（或复制图中选中字）", en: "Copy Only / Copy Image Text", ja: "コピーのみ / 画像内選択コピー", ko: "복사만 / 이미지 선택 텍스트 복사", es: "Solo copiar / texto de imagen"),
-                L10n.pick(zh: "不触发自动粘贴；划选图片实况文字时仅复制选区", en: "Copies without pasting; copies selected Live Text when highlighted", ja: "ペーストせずコピー（画像の選択文字があればそれをコピー）", ko: "붙여넣기 없이 복사 (이미지에서 선택한 텍스트 우선)", es: "Copia sin pegar; prioriza texto seleccionado en imágenes"),
-                .purple
-            ),
-            (
-                ["⌘O"],
-                L10n.pick(zh: "打开链接 / 访达显示文件", en: "Open Link / Reveal in Finder", ja: "リンクを開く / Finder で表示", ko: "링크 열기 / Finder에서 보기", es: "Abrir enlace / Ver en Finder"),
-                L10n.pick(zh: "链接直达浏览器，文件直接定位所在目录", en: "Opens URLs in browser or reveals files in Finder", ja: "URL はブラウザで、ファイルは Finder で開きます", ko: "URL은 브라우저로, 파일은 Finder로 바로 엽니다", es: "Abre URLs en el navegador o muestra archivos en Finder"),
-                .green
-            ),
-            (
-                ["Esc"],
-                L10n.pick(zh: "逐级返回 / 关闭弹窗", en: "Step Back / Dismiss", ja: "段階的に戻る / 閉じる", ko: "단계별 닫기 / 팝업 닫기", es: "Volver paso a paso / Cerrar"),
-                L10n.pick(zh: "按顺序关闭次数卡 → 清空搜索 → 关闭弹窗（⌘, 打开设置）", en: "Closes repeat card → clears search → dismisses popup (⌘, opens Settings)", ja: "回数カード → 検索クリア → 閉じるの順に動作（⌘, で設定）", ko: "횟수 카드 → 검색 지우기 → 창 닫기 순으로 동작 (⌘, 설정)", es: "Cierra repetición → limpia búsqueda → cierra (⌘, Ajustes)"),
-                .secondary
-            )
-        ]
-
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
-                HStack(spacing: 10) {
-                    HStack(spacing: 3.5) {
-                        ForEach(Array(row.keys.enumerated()), id: \.offset) { _, key in
-                            if key == "–" || key == "/" || key == "+" {
-                                Text(key)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary.opacity(0.65))
-                            } else if key == "×2" {
-                                Text(key)
-                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
-                            } else {
-                                keycapView(key, accent: row.tint == .accentColor)
-                            }
-                        }
-                    }
-                    .frame(width: 96, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text(row.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(row.detail)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 6.5)
-
-                if idx < rows.count - 1 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.055))
-                        .frame(height: 0.6)
-                        .padding(.leading, 118)
-                }
-            }
-        }
-        .background(cardBackground)
-    }
-
-    // MARK: - Guide Page 3: Drag-to-Input & Smart Preview Superpowers
-
-    private var dragAndPreviewTipsPage: some View {
+    private func onboardingCard<Hero: View>(hero: Hero, title: String, subtitle: String) -> some View {
         VStack(spacing: 0) {
-            guideFeatureRow(
-                symbol: "hand.draw",
-                tint: .blue,
-                title: L10n.pick(
-                    zh: "按住拖到任意输入框，松手即输入",
-                    en: "Drag Any Item Straight into Any Input",
-                    ja: "項目をそのまま入力欄へドラッグ入力",
-                    ko: "항목을 아무 입력창에 끌어다 놓아 바로 입력",
-                    es: "Arrastra cualquier elemento a cualquier campo"
-                ),
-                detail: L10n.pick(
-                    zh: "文本、代码、链接拖到任意网页/微信/IDE 输入框松手自动聚焦粘贴（按住 ⌥ 拖为纯文本）；图片与文件拖进访达、聊天窗或上传区即真实文件",
-                    en: "Drop text, code, or links onto any browser, chat, or editor input to focus & paste automatically (hold ⌥ for plain text); drag images & files directly into Finder or uploads",
-                    ja: "テキストやコードは任意の入力欄へドロップで自動入力（⌥ で書式なし）。画像・ファイルは Finder やアップロード枠へそのまま渡せます",
-                    ko: "텍스트·코드를 브라우저/메신저/에디터 입력창에 놓으면 자동 입력(⌥ 시 일반 텍스트), 이미지와 파일은 Finder나 업로드 영역으로 바로 전달됩니다",
-                    es: "Suelta texto o código en cualquier campo para enfocar y pegar (⌥ sin formato); arrastra imágenes y archivos a Finder o formularios"
-                )
-            )
-            cardDivider
-            guideFeatureRow(
-                symbol: "magnifyingglass.circle",
-                tint: .purple,
-                title: L10n.pick(
-                    zh: "图片与视频预览支持捏合/滚轮缩放与拖拽",
-                    en: "Pinch, Scroll-Zoom & Drag Images and Videos",
-                    ja: "画像・動画プレビューのピンチ/ホイール拡大と移動",
-                    ko: "이미지·비디오 미리보기 확대/축소 및 드래그 이동",
-                    es: "Zoom con pellizco/rueda y arrastre en imágenes y videos"
-                ),
-                detail: L10n.pick(
-                    zh: "悬停展开预览后，触控板双指捏合、滚轮或双指轻点即可放大（最高 600%），放大后拖拽或双指平移；支持图片 90° 旋转、实况文字划选、视频倍速与截帧",
-                    en: "Pinch, scroll, or Smart-Zoom up to 600%, then drag or 2-finger pan; rotate images 90°, select Live Text at 100%, change video speed, or capture a video frame",
-                    ja: "ピンチ・ホイール・2本指タップで最大 600% 拡大しドラッグ移動。90°回転、テキスト選択、動画の倍速再生・フレーム抽出にも対応",
-                    ko: "핀치·스크롤·두 손가락 탭으로 최대 600% 확대 후 드래그/이동, 90° 회전, 이미지 텍스트 선택, 비디오 배속 및 프레임 캡처를 지원합니다",
-                    es: "Pellizca o usa la rueda hasta 600% y arrastra para mover; gira 90°, selecciona texto en imagen, cambia velocidad de video o captura fotogramas"
-                )
-            )
-            cardDivider
-            guideFeatureRow(
-                symbol: "chevron.left.forwardslash.chevron.right",
-                tint: .teal,
-                title: L10n.pick(
-                    zh: "代码一键格式化与折叠 · Base64 一键转图片",
-                    en: "Format & Fold Code · Convert Base64 to Image",
-                    ja: "コード整形・折りたたみ · Base64 を画像変換",
-                    ko: "코드 정렬·접기 · Base64 이미지 변환",
-                    es: "Formatea y pliega código · Convierte Base64 a imagen"
-                ),
-                detail: L10n.pick(
-                    zh: "自动识别 JSON/SQL/HTML/CSS/Swift/JS/cURL，支持预览内格式化、代码块折叠并粘贴；识别 Base64/SVG 图片可直接转为真实图片或存到桌面",
-                    en: "Format, fold/unfold, and paste JSON, SQL, HTML, CSS, Swift, JS, and cURL right in Quick Peek; convert Base64/SVG strings into real images or save to Desktop",
-                    ja: "JSON/SQL/HTML/CSS/Swift/JS/cURL をプレビュー内で整形・折りたたみ＆貼付。Base64/SVG はワンクリックで画像変換・保存可能",
-                    ko: "JSON/SQL/HTML/CSS/Swift/JS/cURL을 미리보기에서 정렬·접기 후 바로 붙여넣고, Base64/SVG 문자열은 실제 이미지로 변환·저장할 수 있습니다",
-                    es: "Formatea y pliega JSON, SQL, HTML, CSS, Swift, JS y cURL en la vista previa; convierte Base64/SVG en imagen real o guárdala en el Escritorio"
-                )
-            )
-            cardDivider
-            guideFeatureRow(
-                symbol: "lock.shield",
-                tint: .orange,
-                title: L10n.pick(
-                    zh: "右键更多变换 · 扫码带走 · 敏感信息自动脱敏",
-                    en: "Right-Click Transforms · QR Share · Auto Masking",
-                    ja: "右クリック変換 · QR 共有 · 機密情報の自動マスク",
-                    ko: "우클릭 변환 · QR 공유 · 민감 정보 자동 가림",
-                    es: "Clic derecho · Compartir QR · Ocultación automática"
-                ),
-                detail: L10n.pick(
-                    zh: "右键条目可设别名、去追踪参数、转 Base64 或压缩图片；预览右下角可生成二维码手机扫码，验证码与 API Key 默认自动打码",
-                    en: "Right-click to set aliases, strip URL trackers, compress images, or encode Base64; tap QR to scan with your phone; OTP codes & API keys stay masked automatically",
-                    ja: "右クリックで別名・追跡除去・画像圧縮・Base64 化。QR ボタンでスマホ転送、認証コードや API キーは自動で伏せ字表示されます",
-                    ko: "우클릭으로 별칭·추적 제거·이미지 압축·Base64 변환 가능. QR로 휴대폰 전송하며 인증번호와 API 키는 자동 마스킹됩니다",
-                    es: "Clic derecho para alias, limpiar URLs, comprimir o pasar a Base64; botón QR para el móvil y ocultación automática de códigos y claves"
-                )
-            )
-        }
-        .background(cardBackground)
-    }
+            Spacer(minLength: 12)
 
-    private func gestureHeroTile(
-        keys: [String],
-        badge: String,
-        tint: Color,
-        title: String,
-        subtitle: String
-    ) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 4) {
-                ForEach(Array(keys.enumerated()), id: \.offset) { _, k in
-                    keycapView(k, accent: tint == .accentColor, large: true)
-                }
-                Text(badge)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint == .accentColor ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
-                    .background((tint == .accentColor ? Color.accentColor : Color.primary).opacity(tint == .accentColor ? 0.14 : 0.07), in: Capsule())
-            }
+            hero
+                .frame(width: 344, height: 214)
+
+            Spacer().frame(height: 18)
+
             Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            Spacer().frame(height: 7)
+
             Text(subtitle)
-                .font(.system(size: 10.5))
+                .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 11)
-        .padding(.horizontal, 10)
-        .background(cardBackground)
-    }
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .padding(.horizontal, 30)
 
-    private func keycapGuideRow(keys: [String], tint: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 11) {
-            HStack(spacing: 3) {
-                ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
-                    if key == "+" || key == "/" {
-                        Text(key)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary.opacity(0.65))
-                    } else {
-                        keycapView(key, accent: tint == .blue)
-                    }
+            Spacer(minLength: 14)
+        }
+    }
+}
+
+// MARK: - Animated Self-Explanatory Visual Hero Stages
+
+/// Stage 1 Visual: Miniature macOS Accessibility toggle row smoothly flicking ON so users get it in 0.5s.
+private struct OnboardingAccessibilitySwitchDemo: View {
+    let isGranted: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var toggleOn = false
+
+    var body: some View {
+        let shownOn = isGranted || toggleOn
+        VStack(spacing: 12) {
+            HStack(spacing: 11) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                Text("HoldV")
+                    .font(.system(size: 13.5, weight: .semibold))
+
+                Spacer()
+
+                // Authentic macOS pill toggle animation
+                ZStack(alignment: shownOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(shownOn ? Color.green : Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.14))
+                        .frame(width: 38, height: 22)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 18, height: 18)
+                        .shadow(color: Color.black.opacity(0.18), radius: 2, y: 1)
+                        .padding(2)
                 }
+                .animation(.spring(duration: 0.36, bounce: 0.18), value: shownOn)
             }
-            .frame(width: 96, alignment: .leading)
-            .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-    }
-
-    private func keycapView(_ label: String, accent: Bool = false, large: Bool = false) -> some View {
-        Text(label)
-            .font(.system(size: large ? 12.5 : 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-            .foregroundStyle(accent ? Color.accentColor : Color.primary.opacity(0.88))
-            .padding(.horizontal, large ? 7 : 5.5)
-            .padding(.vertical, large ? 3.5 : 2)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background {
-                RoundedRectangle(cornerRadius: large ? 6.5 : 5, style: .continuous)
-                    .fill(
-                        accent
-                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
-                            : (colorScheme == .dark ? Color.white.opacity(0.10) : Color.white.opacity(0.90))
-                    )
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.75))
                     .overlay {
-                        RoundedRectangle(cornerRadius: large ? 6.5 : 5, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(
-                                accent
-                                    ? Color.accentColor.opacity(0.45)
-                                    : Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.14),
-                                lineWidth: 0.7
+                                isGranted
+                                    ? Color.green.opacity(0.45)
+                                    : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08),
+                                lineWidth: 0.8
                             )
                     }
-                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 1, y: 1)
             }
+
+            HStack(spacing: 5) {
+                if !isGranted {
+                    Image(systemName: "touchid")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.8))
+                }
+                Text(
+                    isGranted
+                        ? L10n.pick(zh: "已开启，马上进入引导…", en: "Enabled! Almost ready…", ja: "オンになりました…", ko: "활성화됨! 바로 시작합니다…", es: "¡Activado! Un momento…")
+                        : L10n.pick(zh: "打开 HoldV 开关，按提示用指纹或密码确认即可", en: "Flip HoldV on, then confirm with Touch ID or password", ja: "HoldV をオンにし、Touch ID またはパスワードで承認", ko: "HoldV 스위치를 켜고 지문이나 암호로 확인하세요", es: "Activa HoldV y confirma con Touch ID o contraseña")
+                )
+                .font(.system(size: 11.5))
+                .foregroundStyle(isGranted ? Color.green : Color.secondary.opacity(0.88))
+            }
+        }
+        .task(id: isGranted) {
+            guard !isGranted else { return }
+            if reduceMotion {
+                toggleOn = true
+                return
+            }
+            while !Task.isCancelled {
+                toggleOn = false
+                try? await Task.sleep(for: .milliseconds(750))
+                guard !Task.isCancelled else { return }
+                toggleOn = true
+                try? await Task.sleep(for: .milliseconds(1600))
+            }
+        }
+    }
+}
+
+/// Page 1 Hero: Animated & interactive tactile `[ ⌘ ] [ V ]` hold-to-summon floating clipboard card.
+/// Users can simply watch OR press & hold `[ ⌘ ][ V ]` right inside the card to feel the muscle memory!
+private struct OnboardingHoldVHero: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var demoKeysPressed = false
+    @State private var demoCardVisible = false
+    @State private var activeRow = 0
+    @State private var userHoldingKeys = false
+    @State private var userTriggeredSuccess = false
+    @State private var holdTask: Task<Void, Never>?
+
+    private var shownPressed: Bool {
+        userHoldingKeys || (!userTriggeredSuccess && demoKeysPressed)
     }
 
-    // MARK: - Shared Minimalist Components
+    private var shownCardVisible: Bool {
+        userTriggeredSuccess || demoCardVisible
+    }
 
-    private func setupStepRow(number: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(number)
-                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 22, height: 22)
-                .background(Color.accentColor.opacity(0.14), in: Circle())
-                .padding(.top, 1)
+    var body: some View {
+        let isDark = (colorScheme == .dark)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(isDark ? Color.white.opacity(0.045) : Color.white.opacity(0.55))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(
+                            userTriggeredSuccess ? Color.green.opacity(0.35) : Color.primary.opacity(isDark ? 0.09 : 0.06),
+                            lineWidth: 0.85
+                        )
+                }
+
+            VStack(spacing: 14) {
+                // Miniature frosted-glass HoldV popup springing right above ⌘V!
+                VStack(spacing: 5) {
+                    miniClipRow(
+                        highlighted: activeRow == 0,
+                        icon: AnyView(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(LinearGradient(colors: [.blue, .purple.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 22, height: 16)
+                        ),
+                        title: L10n.pick(zh: "屏幕截图 1440×900", en: "Screenshot 1440×900", ja: "スクリーンショット", ko: "스크린샷 1440×900", es: "Captura 1440×900")
+                    )
+                    miniClipRow(
+                        highlighted: activeRow == 1,
+                        icon: AnyView(
+                            Circle()
+                                .fill(Color(red: 1.0, green: 0.42, blue: 0.30))
+                                .frame(width: 14, height: 14)
+                                .frame(width: 22, height: 16)
+                        ),
+                        title: "#FF6B4A"
+                    )
+                    miniClipRow(
+                        highlighted: activeRow == 2,
+                        icon: AnyView(
+                            Image(systemName: "doc.text.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 16)
+                        ),
+                        title: "https://holdv.app"
+                    )
+                }
+                .padding(8)
+                .frame(width: 214)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(isDark ? Color(white: 0.16).opacity(0.95) : Color.white.opacity(0.96))
+                        .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.11), radius: 14, y: 6)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(isDark ? 0.14 : 0.08), lineWidth: 0.7)
+                        }
+                }
+                .opacity(shownCardVisible ? 1 : 0)
+                .scaleEffect(shownCardVisible ? 1.0 : 0.86, anchor: .bottom)
+                .offset(y: shownCardVisible ? 0 : 14)
+                .animation(.spring(duration: 0.42, bounce: 0.22), value: shownCardVisible)
+                .animation(.easeOut(duration: 0.18), value: activeRow)
+
+                // Interactive tactile macOS [ ⌘ ] + [ V ] keycaps (press & hold to try!)
+                VStack(spacing: 4) {
+                    HStack(spacing: 8) {
+                        tactileKeycap("⌘", pressed: shownPressed, isDark: isDark)
+                        tactileKeycap("V", pressed: shownPressed, isDark: isDark)
+                    }
+                    .contentShape(Rectangle().inset(by: -6))
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                guard !userHoldingKeys else { return }
+                                userHoldingKeys = true
+                                holdTask?.cancel()
+                                holdTask = Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(200))
+                                    guard !Task.isCancelled, userHoldingKeys else { return }
+                                    Haptics.commit(enabled: true)
+                                    withAnimation(.spring(duration: 0.36, bounce: 0.20)) {
+                                        userTriggeredSuccess = true
+                                        activeRow = 0
+                                    }
+                                }
+                            }
+                            .onEnded { _ in
+                                holdTask?.cancel()
+                                holdTask = nil
+                                userHoldingKeys = false
+                            }
+                    )
+
+                    Text(
+                        userTriggeredSuccess
+                            ? L10n.pick(zh: "✓ 就是这样！", en: "✓ Just like that!", ja: "✓ その調子です！", ko: "✓ 바로 그거예요!", es: "✓ ¡Así de fácil!")
+                            : L10n.pick(zh: "也可以按住试试", en: "Press & hold to try", ja: "長押しして試せます", ko: "길게 눌러 체험해 보세요", es: "Mantén pulsado para probar")
+                    )
+                    .font(.system(size: 10, weight: userTriggeredSuccess ? .semibold : .regular))
+                    .foregroundStyle(userTriggeredSuccess ? Color.green : Color.secondary.opacity(0.62))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, 10)
+        }
+        .task {
+            if reduceMotion {
+                demoKeysPressed = true
+                demoCardVisible = true
+                activeRow = 0
+                return
+            }
+            while !Task.isCancelled {
+                if userHoldingKeys || userTriggeredSuccess {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    continue
+                }
+                demoKeysPressed = false
+                demoCardVisible = false
+                activeRow = 0
+                try? await Task.sleep(for: .milliseconds(550))
+                guard !Task.isCancelled else { return }
+                if userHoldingKeys || userTriggeredSuccess { continue }
 
+                demoKeysPressed = true
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+                if userHoldingKeys || userTriggeredSuccess { continue }
+
+                demoCardVisible = true
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+                if userHoldingKeys || userTriggeredSuccess { continue }
+
+                activeRow = 1
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled else { return }
+
+                demoKeysPressed = false
+                try? await Task.sleep(for: .milliseconds(550))
+            }
+        }
+        .onDisappear {
+            holdTask?.cancel()
+        }
+    }
+
+    private func miniClipRow(highlighted: Bool, icon: AnyView, title: String) -> some View {
+        HStack(spacing: 7) {
+            icon
+            Text(title)
+                .font(.system(size: 10.5, weight: highlighted ? .semibold : .regular))
+                .foregroundStyle(highlighted ? Color.white : Color.primary.opacity(0.84))
+                .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 13)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
+        .background(
+            highlighted ? Color.accentColor : Color.clear,
+            in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        )
     }
 
-    private func guideFeatureRow(symbol: String, tint: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.14))
-                    .frame(width: 30, height: 30)
-                Image(systemName: symbol)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2.5)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(colorScheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.74))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.07),
-                        lineWidth: 0.6
+    private func tactileKeycap(_ symbol: String, pressed: Bool, isDark: Bool) -> some View {
+        Text(symbol)
+            .font(.system(size: 16, weight: .semibold, design: .rounded))
+            .foregroundStyle(pressed ? Color.white : Color.primary.opacity(0.88))
+            .frame(width: 42, height: 36)
+            .background {
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                    .fill(
+                        pressed
+                            ? Color.accentColor
+                            : (isDark ? Color.white.opacity(0.11) : Color.white)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            .strokeBorder(
+                                pressed ? Color.accentColor : Color.primary.opacity(isDark ? 0.18 : 0.14),
+                                lineWidth: 0.8
+                            )
+                    }
+                    .shadow(
+                        color: pressed ? Color.accentColor.opacity(0.35) : Color.black.opacity(isDark ? 0.30 : 0.08),
+                        radius: pressed ? 10 : 3,
+                        y: pressed ? 2 : 2
                     )
             }
+            .scaleEffect(pressed ? 0.93 : 1.0)
+            .animation(.spring(duration: 0.24, bounce: 0.25), value: pressed)
+    }
+}
+
+/// Page 2 Hero: Miniature MacBook Notch Dynamic Island blooming symmetrically + silky drag-out card!
+private struct OnboardingNotchDragHero: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var islandOpen = false
+    @State private var cardFlying = false
+    @State private var dropSettled = false
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+
+        ZStack(alignment: .top) {
+            // Miniature sleek MacBook display top edge
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: isDark
+                            ? [Color(white: 0.12), Color(white: 0.08)]
+                            : [Color(red: 0.93, green: 0.95, blue: 0.99), Color(red: 0.96, green: 0.97, blue: 1.0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.08), lineWidth: 0.8)
+                }
+
+            // Miniature Dynamic Island anchored dead top-center!
+            ZStack(alignment: .top) {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: islandOpen ? 16 : 8,
+                    bottomTrailingRadius: islandOpen ? 16 : 8,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+                .fill(Color.black)
+                .frame(width: islandOpen ? 236 : 84, height: islandOpen ? 82 : 17)
+                .shadow(color: Color.black.opacity(islandOpen ? 0.34 : 0), radius: 14, y: 6)
+
+                if islandOpen {
+                    HStack(spacing: 8) {
+                        miniIslandCard(gradient: [.cyan, .blue], label: "IMG")
+                        miniIslandCard(gradient: [.orange, .pink], label: "#FF6B")
+                            .opacity(cardFlying || dropSettled ? 0.22 : 1.0)
+                        miniIslandCard(gradient: [.mint, .teal], label: "TXT")
+                    }
+                    .padding(.top, 24)
+                    .transition(.opacity.combined(with: .scale(scale: 0.86, anchor: .top)))
+                }
+            }
+            .animation(.spring(duration: 0.44, bounce: 0.18), value: islandOpen)
+
+            // Drop zone below the notch
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.15, dash: [4, 3]))
+                    .foregroundStyle(dropSettled ? Color.green.opacity(0.68) : (cardFlying ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.14)))
+                    .frame(width: 158, height: 50)
+                    .background(
+                        (dropSettled ? Color.green.opacity(0.09) : (cardFlying ? Color.accentColor.opacity(0.05) : Color.clear)),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+
+                if dropSettled {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.green)
+                        Text(L10n.pick(zh: "松手即粘贴", en: "Dropped & Pasted", ja: "ドロップで貼付", ko: "놓아서 붙여넣기", es: "Pegado al soltar"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.88))
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                }
+            }
+            .offset(y: 136)
+            .animation(.spring(duration: 0.34, bounce: 0.16), value: dropSettled)
+            .animation(.easeOut(duration: 0.2), value: cardFlying)
+
+            // Visible gliding card smoothly dragged from the notch straight into the drop zone!
+            miniIslandCard(gradient: [.orange, .pink], label: "#FF6B")
+                .shadow(color: Color.pink.opacity(0.35), radius: 12, y: 6)
+                .rotationEffect(.degrees(cardFlying && !dropSettled ? -4 : 0))
+                .scaleEffect(cardFlying && !dropSettled ? 1.06 : 0.90)
+                .opacity(cardFlying && !dropSettled ? 1.0 : 0.0)
+                .offset(y: cardFlying ? 138 : 24)
+                .animation(.spring(duration: 0.56, bounce: 0.14), value: cardFlying)
+                .animation(.easeOut(duration: 0.18), value: dropSettled)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .task {
+            if reduceMotion {
+                islandOpen = true
+                cardFlying = false
+                dropSettled = true
+                return
+            }
+            while !Task.isCancelled {
+                islandOpen = false
+                cardFlying = false
+                dropSettled = false
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+
+                islandOpen = true
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled else { return }
+
+                cardFlying = true
+                try? await Task.sleep(for: .milliseconds(560))
+                guard !Task.isCancelled else { return }
+
+                dropSettled = true
+                try? await Task.sleep(for: .milliseconds(1150))
+            }
+        }
     }
 
-    private var cardDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-            .frame(height: 0.6)
-            .padding(.leading, 52)
+    private func miniIslandCard(gradient: [Color], label: String) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 58, height: 46)
+            Text(label)
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.95))
+        }
+    }
+}
+
+/// Page 3 Hero: Miniature Quick Peek card cycling gently across Cutout, Smart Redact & Offline Translate!
+private struct OnboardingMagicPreviewHero: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activeChip = 0
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(isDark ? Color.white.opacity(0.045) : Color.white.opacity(0.55))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.09 : 0.06), lineWidth: 0.8)
+                }
+
+            VStack(spacing: 14) {
+                // Miniature frosted Quick Peek card
+                ZStack {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .fill(isDark ? Color(white: 0.15) : Color.white)
+                        .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.09), radius: 12, y: 5)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .strokeBorder(activeTint.opacity(0.32), lineWidth: 1.0)
+                        }
+
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(activeTint.opacity(isDark ? 0.22 : 0.12))
+                                .frame(width: 48, height: 48)
+                            Image(systemName: activeSymbol)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(activeTint)
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(activeTitle)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(activeCaption)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .frame(width: 266, height: 78)
+                .animation(.spring(duration: 0.38, bounce: 0.14), value: activeChip)
+
+                // 3 clickable/interactive magic pills so users can even tap to preview!
+                HStack(spacing: 8) {
+                    magicPill(index: 0, symbol: "sparkles", label: L10n.pick(zh: "抠图贴纸", en: "Cutout", ja: "切抜", ko: "누끼", es: "Recorte"), tint: .purple)
+                    magicPill(index: 1, symbol: "eye.slash.fill", label: L10n.pick(zh: "隐私打码", en: "Redact", ja: "ぼかし", ko: "가림", es: "Ocultar"), tint: .blue)
+                    magicPill(index: 2, symbol: "translate", label: L10n.pick(zh: "离线翻译", en: "Translate", ja: "翻訳", ko: "번역", es: "Traducir"), tint: .teal)
+                }
+            }
+        }
+        .task(id: activeChip) {
+            guard !reduceMotion else { return }
+            try? await Task.sleep(for: .milliseconds(2100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(duration: 0.36, bounce: 0.12)) {
+                activeChip = (activeChip + 1) % 3
+            }
+        }
     }
 
-    private var keycapCardDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-            .frame(height: 0.6)
-            .padding(.leading, 121)
+    private var activeTint: Color {
+        switch activeChip {
+        case 0: return .purple
+        case 1: return .blue
+        default: return .teal
+        }
+    }
+
+    private var activeSymbol: String {
+        switch activeChip {
+        case 0: return "sparkles"
+        case 1: return "eye.slash.fill"
+        default: return "translate"
+        }
+    }
+
+    private var activeTitle: String {
+        switch activeChip {
+        case 0: return L10n.pick(zh: "一键抠图 · 加白边贴纸", en: "Subject Cutout & Stickers", ja: "ワンクリック切り抜き", ko: "원클릭 누끼 & 스티커", es: "Recorte y stickers")
+        case 1: return L10n.pick(zh: "自动识别打码隐私信息", en: "Auto-Blur Sensitive Info", ja: "プライバシーを自動保護", ko: "민감 정보 자동 모자이크", es: "Censura automática")
+        default: return L10n.pick(zh: "断网也能直接离线翻译", en: "On-Device Offline Translate", ja: "オフライン翻訳して貼付", ko: "오프라인 즉시 번역", es: "Traducción sin conexión")
+        }
+    }
+
+    private var activeCaption: String {
+        switch activeChip {
+        case 0: return L10n.pick(zh: "透明 PNG 直接贴进聊天或设计稿", en: "Paste transparent PNG anywhere", ja: "透過 PNG をそのままペースト", ko: "투명 PNG 바로 붙여넣기", es: "Pega PNG transparente donde quieras")
+        case 1: return L10n.pick(zh: "人脸、手机号、验证码、API Key", en: "Faces, phones, OTPs & API keys", ja: "顔・電話番号・認証コード・APIキー", ko: "얼굴, 전화번호, 인증번호, API 키", es: "Rostros, teléfonos, códigos y claves")
+        default: return L10n.pick(zh: "还有汇率、单位、算式实时转换", en: "Plus live math, units & timezones", ja: "数式・単位・時差も自動で変換", ko: "수식·단위·시차도 실시간 변환", es: "También cálculos, unidades y horarios")
+        }
+    }
+
+    private func magicPill(index: Int, symbol: String, label: String, tint: Color) -> some View {
+        let active = (activeChip == index)
+        return Button {
+            withAnimation(.spring(duration: 0.34, bounce: 0.14)) {
+                activeChip = index
+            }
+        } label: {
+            HStack(spacing: 4.5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? Color.white : Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                active ? tint : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1529,77 +1743,194 @@ private struct OnboardingVibrancyBackdrop: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-// MARK: - Compact Floating Drag Pill Docked Beneath System Settings
+// MARK: - Kid-Proof Floating Helper Pill Docked Beside / Beneath System Settings
 
 private struct AccessibilityDragPillView: View {
     @Bindable var model: AccessibilityGuideModel
     let onDragEnded: () -> Void
+    let onToggleRescueTip: () -> Void
     let onReopenSettings: () -> Void
     let onBackToGuide: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var floatUp = false
+    @State private var pulse = false
+    @State private var miniSwitchOn = false
     @State private var isHoveringCard = false
+
+    private var arrowSymbol: String {
+        switch model.pillDockSide {
+        case .below: return "arrow.up"
+        case .above: return "arrow.down"
+        case .right: return "arrow.left"
+        case .floating: return "arrow.up.left"
+        }
+    }
+
+    private var dragDirectionPhrase: String {
+        switch model.pillDockSide {
+        case .below:
+            return L10n.pick(zh: "把左图拖上去", en: "drag icon up", ja: "左を上にドラッグ", ko: "왼쪽 아이콘을 위로", es: "arrastra el icono arriba")
+        case .above:
+            return L10n.pick(zh: "把左图拖下去", en: "drag icon down", ja: "左を下にドラッグ", ko: "왼쪽 아이콘을 아래로", es: "arrastra el icono abajo")
+        case .right:
+            return L10n.pick(zh: "把左图拖向左侧", en: "drag icon left", ja: "左を左へドラッグ", ko: "왼쪽 아이콘을 왼쪽으로", es: "arrastra a la izquierda")
+        case .floating:
+            return L10n.pick(zh: "把左图拖进列表", en: "drag icon in", ja: "左をリストへ", ko: "왼쪽 아이콘을 드래그", es: "arrastra a la lista")
+        }
+    }
 
     var body: some View {
         let _ = model.languageRevision
+        let pillHeight: CGFloat = model.isRescueTipExpanded ? 152 : 106
+
         ZStack(alignment: .topTrailing) {
             if model.isGranted {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 24, weight: .medium))
+                        .font(.system(size: 26, weight: .medium))
                         .foregroundStyle(.green)
                         .symbolEffect(.bounce, value: model.isGranted)
-                    Text(L10n.pick(zh: "已授权，正在启动 HoldV…", en: "Granted! Starting HoldV…", ja: "許可されました。HoldV を起動中…", ko: "허용됨! HoldV 시작 중…", es: "Concedido. Iniciando HoldV…"))
-                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(L10n.pick(zh: "太棒了！正在进入 HoldV…", en: "All Set! Starting HoldV…", ja: "準備完了！HoldV を起動中…", ko: "완료! HoldV 시작 중…", es: "¡Listo! Iniciando HoldV…"))
+                        .font(.system(size: 14, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             } else {
-                HStack(spacing: 14) {
-                    DraggableAppIconBridge(
-                        onDragStateChanged: { dragging in
-                            model.isDragging = dragging
-                        },
-                        onDragEnded: onDragEnded
-                    )
-                    .frame(width: 56, height: 56)
+                VStack(spacing: 0) {
+                    HStack(spacing: 14) {
+                        // Unmistakably draggable glowing HoldV app icon with subtle "Drag" micro-tag
+                        VStack(spacing: 3) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(
+                                        style: StrokeStyle(lineWidth: 1.2, dash: [3.5, 3])
+                                    )
+                                    .foregroundStyle(
+                                        Color.accentColor.opacity(model.isDragging ? 0.85 : (pulse ? 0.52 : 0.25))
+                                    )
+                                    .frame(width: 56, height: 56)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
-                                .offset(y: floatUp && !model.isDragging ? -3 : 1.5)
-                                .opacity(model.isDragging ? 0.35 : 0.95)
-                            Text(
-                                model.isDragging
-                                    ? L10n.pick(zh: "松手添加并开启", en: "Drop to add & enable", ja: "ドロップして追加・許可", ko: "놓아서 추가 및 허용", es: "Suelta para añadir y activar")
-                                    : L10n.pick(zh: "开开关，或拖入上方列表", en: "Turn on, or drag into list above", ja: "オンにするか上のリストへドラッグ", ko: "켜거나 위 목록으로 드래그", es: "Actívalo o arrastra arriba")
-                            )
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary.opacity(0.92))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.86)
+                                DraggableAppIconBridge(
+                                    onDragStateChanged: { dragging in
+                                        model.isDragging = dragging
+                                    },
+                                    onDragEnded: onDragEnded
+                                )
+                                .frame(width: 48, height: 48)
+                                .offset(y: (!model.isDragging && pulse && model.pillDockSide == .below) ? -1.5 : 0)
+                            }
+
+                            Text(L10n.pick(zh: "可拖动", en: "Drag me", ja: "ドラッグ可", ko: "드래그", es: "Arrastra"))
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Color.accentColor.opacity(0.88))
                         }
 
-                        Text(
-                            model.isDragging
-                                ? L10n.pick(zh: "拖到「辅助功能」应用列表内松开", en: "Drop inside the Accessibility app list", ja: "「アクセシビリティ」リスト内で離してください", ko: "'손쉬운 사용' 앱 목록 안에 놓으세요", es: "Suelta dentro de la lista de Accesibilidad")
-                                : L10n.pick(zh: "开启 HoldV 开关后自动生效", en: "Activates as soon as HoldV is turned on", ja: "HoldV をオンにすると即座に有効になります", ko: "HoldV 스위치를 켜면 즉시 적용됩니다", es: "Se activa en cuanto enciendas HoldV")
-                        )
+                        VStack(alignment: .leading, spacing: 5) {
+                            // Line 1: Clear directional cue + primary switch instruction + animated mini green switch!
+                            HStack(spacing: 5) {
+                                Image(systemName: arrowSymbol)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .offset(
+                                        x: (model.pillDockSide == .right && pulse && !model.isDragging) ? -2.5 : 0,
+                                        y: (model.pillDockSide == .below && pulse && !model.isDragging) ? -2.5 :
+                                            ((model.pillDockSide == .above && pulse && !model.isDragging) ? 2.5 : 0)
+                                    )
+
+                                Text(
+                                    model.isDragging
+                                        ? L10n.pick(zh: "松手即可添加 HoldV", en: "Drop inside the list", ja: "リスト内で離してください", ko: "목록 안에 놓으세요", es: "Suelta dentro de la lista")
+                                        : L10n.pick(zh: "打开 HoldV 开关", en: "Turn on HoldV", ja: "HoldV をオンにする", ko: "HoldV 스위치 켜기", es: "Activa HoldV")
+                                )
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(.primary.opacity(0.95))
+                                .lineLimit(1)
+
+                                if !model.isDragging {
+                                    // Tiny live animated green macOS switch right beside the text
+                                    ZStack(alignment: miniSwitchOn ? .trailing : .leading) {
+                                        Capsule()
+                                            .fill(miniSwitchOn ? Color.green : Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                                            .frame(width: 24, height: 14)
+                                        Circle()
+                                            .fill(Color.white)
+                                            .frame(width: 11, height: 11)
+                                            .padding(1.5)
+                                    }
+                                    .animation(.spring(duration: 0.32, bounce: 0.18), value: miniSwitchOn)
+                                }
+                            }
+
+                            // Line 2: Calm Touch ID reassurance + fallback drag hint
+                            Text(
+                                model.isDragging
+                                    ? L10n.pick(zh: "按提示用指纹或密码确认", en: "Confirm with Touch ID or password", ja: "Touch ID・パスワードで承認", ko: "지문 또는 암호로 확인", es: "Confirma con Touch ID o clave")
+                                    : L10n.pick(
+                                        zh: "需指纹/密码 · 没看到就\(dragDirectionPhrase)",
+                                        en: "Touch ID / password · Missing? \(dragDirectionPhrase)",
+                                        ja: "Touch ID 承認 · なければ\(dragDirectionPhrase)",
+                                        ko: "지문/암호 확인 · 없으면 \(dragDirectionPhrase)",
+                                        es: "Touch ID · ¿No sale? \(dragDirectionPhrase)"
+                                    )
+                            )
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.86)
-                    }
+                            .minimumScaleFactor(0.84)
 
-                    Spacer(minLength: 0)
+                            // Progressive 12s rescue pill (hidden for brand new users who finish quickly!)
+                            if model.showSlowGrantRescueLink && !model.isDragging {
+                                Button(action: onToggleRescueTip) {
+                                    HStack(spacing: 3.5) {
+                                        Text(L10n.pick(
+                                            zh: "开关已开但没反应？",
+                                            en: "Already ON but not working?",
+                                            ja: "オンなのに反応しない？",
+                                            ko: "이미 켰는데 안 되나요?",
+                                            es: "¿Ya activado sin efecto?"
+                                        ))
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        Image(systemName: model.isRescueTipExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                    }
+                                    .foregroundStyle(Color.accentColor)
+                                }
+                                .buttonStyle(.plain)
+                                .transition(.opacity)
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 30)
+                    .frame(height: 106)
+
+                    if model.isRescueTipExpanded {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Rectangle()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+                                .frame(height: 0.6)
+                                .padding(.horizontal, 16)
+
+                            Text(L10n.pick(
+                                zh: "在列表中选中 HoldV → 点左下角「−」移除 → 再把上面图标拖进列表即可恢复。",
+                                en: "Select HoldV in the list → click \"−\" to remove it → drag the icon above back into the list.",
+                                ja: "リストで HoldV を選択 → 左下の「−」で削除 → 上のアイコンを再度ドラッグしてください。",
+                                ko: "목록에서 HoldV 선택 → '−'로 삭제 → 위 아이콘을 목록으로 다시 드래그하세요.",
+                                es: "Selecciona HoldV → pulsa «−» para quitarlo → vuelve a arrastrar el icono a la lista."
+                            ))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(2)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                        }
+                        .frame(height: 46, alignment: .center)
+                        .transition(.opacity)
+                    }
                 }
-                .padding(.leading, 18)
-                .padding(.trailing, 26)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.opacity)
             }
 
@@ -1613,7 +1944,7 @@ private struct AccessibilityDragPillView: View {
                             .background(Color.primary.opacity(0.07), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.pick(zh: "重新置顶系统设置", en: "Bring System Settings to front", ja: "システム設定を前面に表示", ko: "시스템 설정 앞으로 가져오기", es: "Traer Ajustes del Sistema al frente"))
+                    .help(L10n.pick(zh: "置顶系统设置", en: "Bring Settings to front", ja: "システム設定を前面へ", ko: "시스템 설정 앞으로", es: "Traer Ajustes al frente"))
 
                     Button(action: onBackToGuide) {
                         Image(systemName: "xmark")
@@ -1623,14 +1954,14 @@ private struct AccessibilityDragPillView: View {
                             .background(Color.primary.opacity(0.07), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.pick(zh: "返回引导页", en: "Back to setup guide", ja: "ガイドへ戻る", ko: "설정 가이드로 돌아가기", es: "Volver a la guía"))
+                    .help(L10n.pick(zh: "返回引导", en: "Back to guide", ja: "ガイドへ戻る", ko: "가이드로 돌아가기", es: "Volver"))
                 }
                 .opacity(isHoveringCard ? 1 : 0.45)
                 .animation(.easeOut(duration: 0.14), value: isHoveringCard)
                 .padding(8)
             }
         }
-        .frame(width: 336, height: 104)
+        .frame(width: 356, height: pillHeight)
         .background {
             RadialGradient(
                 colors: colorScheme == .dark
@@ -1638,7 +1969,7 @@ private struct AccessibilityDragPillView: View {
                     : [Color.white.opacity(0.24), Color.clear],
                 center: .center,
                 startRadius: 10,
-                endRadius: 165
+                endRadius: 175
             )
             .allowsHitTesting(false)
         }
@@ -1646,11 +1977,28 @@ private struct AccessibilityDragPillView: View {
         .onHover { hovering in
             isHoveringCard = hovering
         }
-        .animation(.easeOut(duration: 0.18), value: model.isGranted)
+        .animation(.easeOut(duration: 0.20), value: model.isGranted)
+        .animation(.spring(duration: 0.30, bounce: 0.08), value: model.isRescueTipExpanded)
         .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                floatUp = true
+            guard !reduceMotion else {
+                miniSwitchOn = true
+                return
+            }
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+        .task {
+            guard !reduceMotion else {
+                miniSwitchOn = true
+                return
+            }
+            while !Task.isCancelled {
+                miniSwitchOn = false
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+                miniSwitchOn = true
+                try? await Task.sleep(for: .milliseconds(1500))
             }
         }
     }

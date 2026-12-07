@@ -72,6 +72,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private var lastDismissedAt: Date = .distantPast
     private var lastCommandVTapAt: Date?
 
+    var onWillShow: (() -> Void)?
+
     var isVisible: Bool {
         (panel?.isVisible ?? false) && !isDismissing
     }
@@ -185,6 +187,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             appState.onAccessibilityRevoked?()
             return
         }
+        onWillShow?()
         let panel = ensurePanel()
         appState.prepareForDisplay()
 
@@ -882,6 +885,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             }
             if appState.editingAliasItem != nil {
                 appState.cancelEditingAlias()
+            } else if appState.activeImageMagicOverride != nil || appState.activeTextTranslationOverride != nil {
+                appState.clearActiveImageMagicOverride()
             } else if appState.isRepeatStripVisible || appState.pendingRepeatCount > 1 {
                 appState.dismissRepeatStrip(resetCount: true)
             } else if !appState.searchQuery.isEmpty {

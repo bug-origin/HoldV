@@ -19,6 +19,21 @@ enum PanelDismissStyle {
     case immediate
 }
 
+/// Active Vision Magic Wand result displayed in Quick Peek so pressing `Return` pastes the cutout/sticker/redacted PNG directly.
+struct ActiveImageMagicOverride {
+    let itemID: UUID
+    let pngData: Data
+    let actionLabel: String
+    let toastSymbol: String
+    let desktopPrefix: String
+}
+
+/// Active macOS on-device offline translation shown in Quick Peek so pressing `Return` pastes the translated text directly.
+struct ActiveTextTranslationOverride {
+    let itemID: UUID
+    let translatedText: String
+}
+
 @Observable
 final class AppState {
     let repository: ClipboardRepository
@@ -59,6 +74,12 @@ final class AppState {
         didSet {
             if oldValue != selectedItemID {
                 LiveTextSelectionBridge.shared.clear()
+                if activeImageMagicOverride?.itemID != selectedItemID {
+                    activeImageMagicOverride = nil
+                }
+                if activeTextTranslationOverride?.itemID != selectedItemID {
+                    activeTextTranslationOverride = nil
+                }
                 if isRepeatStripVisible,
                    let selected = selectedMatch?.item,
                    !canRepeatPaste(selected) {
@@ -127,6 +148,13 @@ final class AppState {
     }
     var storageStats: StorageStats = StorageStats(totalCount: 0, pinnedCount: 0, databaseBytes: 0, blobsBytes: 0)
 
+    /// Active Vision Magic Wand preview override (Cutout / Sticker / Smart Redact) for the currently selected image.
+    var activeImageMagicOverride: ActiveImageMagicOverride? = nil
+    /// Active offline translation preview override for the currently selected text item.
+    var activeTextTranslationOverride: ActiveTextTranslationOverride? = nil
+    /// Monotonic token incremented when Escape cancels an active Magic Wand or Translation preview back to original.
+    var clearImageMagicToken: Int = 0
+    @ObservationIgnored private var imageMagicContextTask: Task<Void, Never>?
     var searchFocusTrigger: Int = 0
     var keyboardNavigationToken: Int = 0
     var languageRevision: Int = 0
@@ -143,6 +171,8 @@ final class AppState {
     var onCommandVConfigOrTrustChanged: (() -> Void)?
     var onPauseStateChanged: ((Bool) -> Void)?
     var onNewCapturePulse: (() -> Void)?
+    var onItemCaptured: ((ClipboardItem) -> Void)?
+    var onNotchIslandPreferenceChanged: ((Bool) -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenUpdateWindow: (() -> Void)?
     var onPresentAccessibilityGuide: (() -> Void)?
@@ -403,6 +433,8 @@ final class AppState {
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
+        activeImageMagicOverride = nil
+        activeTextTranslationOverride = nil
         LiveTextSelectionBridge.shared.clear()
         cancelAutoPeek()
         isQuickPeekVisible = false
@@ -444,6 +476,8 @@ final class AppState {
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
+        activeImageMagicOverride = nil
+        activeTextTranslationOverride = nil
         LiveTextSelectionBridge.shared.clear()
         cancelAutoPeek()
         MiniAudioPlayer.shared.stop()
@@ -542,6 +576,9 @@ final class AppState {
                 }
                 if preferences.showMenuBarCapturePulse {
                     onNewCapturePulse?()
+                }
+                if let saved, preferences.enableNotchIsland {
+                    onItemCaptured?(saved)
                 }
             }
         } catch {
@@ -990,10 +1027,199 @@ final class AppState {
         NSWorkspace.shared.open(url)
     }
 
+    func clearActiveImageMagicOverride() {
+        activeImageMagicOverride = nil
+        activeTextTranslationOverride = nil
+        clearImageMagicToken &+= 1
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+    }
+
+    /// Pastes (or copies) a Vision Magic Wand PNG result (transparent Cutout, white-border Sticker, or Redacted screenshot).
+    func pasteMagicImage(pngData: Data, label: String, symbol: String) {
+        guard AccessibilityService.isTrusted else {
+            requestDismissPanel(.immediate)
+            onAccessibilityRevoked?()
+            return
+        }
+        guard autoPasteService.writeImageDataToPasteboard(pngData, isSVG: false) else {
+            onShowToast?(
+                L10n.pick(zh: "图片处理失败", en: "Image processing failed", ja: "画像の処理に失敗しました", ko: "이미지 처리 실패", es: "Error al procesar la imagen"),
+                "exclamationmark.triangle"
+            )
+            return
+        }
+        onAcknowledgeSelfWrite?()
+        Haptics.commit(enabled: preferences.playHapticFeedback)
+
+        if preferences.autoPasteOnSelect {
+            requestDismissPanel(.fastCommit) { [weak self] in
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20)
+            }
+            onShowToast?(
+                L10n.pick(
+                    zh: "已粘贴\(label)",
+                    en: "Pasted \(label)",
+                    ja: "\(label)をペーストしました",
+                    ko: "\(label) 붙여넣기 완료",
+                    es: "Pegado: \(label)"
+                ),
+                symbol
+            )
+        } else {
+            requestDismissPanel(.smooth)
+            onShowToast?(
+                L10n.pick(
+                    zh: "已复制\(label)",
+                    en: "Copied \(label)",
+                    ja: "\(label)をコピーしました",
+                    ko: "\(label) 복사됨",
+                    es: "Copiado: \(label)"
+                ),
+                symbol
+            )
+        }
+    }
+
+    /// Saves a Vision Magic Wand PNG result straight to ~/Desktop with a descriptive prefix.
+    func saveMagicPNGToDesktop(pngData: Data, prefix: String) {
+        guard let url = autoPasteService.saveRawImageDataToDesktop(
+            pngData,
+            isSVG: false,
+            suggestedExtension: "png",
+            prefix: prefix
+        ) else {
+            onShowToast?(
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                "exclamationmark.triangle"
+            )
+            return
+        }
+        Haptics.commit(enabled: preferences.playHapticFeedback)
+        onShowToast?(
+            L10n.pick(
+                zh: "已保存到桌面：\(url.lastPathComponent)",
+                en: "Saved to Desktop: \(url.lastPathComponent)",
+                ja: "デスクトップに保存：\(url.lastPathComponent)",
+                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
+                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+            ),
+            "square.and.arrow.down"
+        )
+    }
+
+    /// Resolves an image item (clipboard PNG blob or local image file) into an offline Vision Magic source.
+    func imageMagicSource(for item: ClipboardItem) -> ImageMagicSource? {
+        if item.kind == .image, let key = item.imageBlobKey {
+            let url = repository.blobs.url(forKey: key)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return ImageMagicSource(cacheKey: "blob:\(key)", fileURL: url)
+            }
+        }
+        if let path = item.singleImageFilePath, FileManager.default.fileExists(atPath: path) {
+            return ImageMagicSource(cacheKey: "file:\(path)", fileURL: URL(fileURLWithPath: path))
+        }
+        return nil
+    }
+
+    /// One-click right-click action: offline foreground cutout (or die-cut white-border sticker) and immediate paste.
+    func magicCutoutAndPaste(_ item: ClipboardItem, stickerBorder: Bool) {
+        guard let source = imageMagicSource(for: item) else { return }
+        imageMagicContextTask?.cancel()
+        imageMagicContextTask = Task { [weak self] in
+            let outcome = await ImageMagicService.shared.extractSubjectLift(from: source)
+            guard !Task.isCancelled, let self else { return }
+            switch outcome {
+            case .ready(let artifact):
+                guard let rendered = await ImageMagicService.shared.renderSubjectCutout(
+                    artifact: artifact,
+                    stickerBorder: stickerBorder
+                ), !Task.isCancelled else {
+                    self.onShowToast?(
+                        L10n.pick(zh: "抠图渲染失败", en: "Cutout rendering failed", ja: "切り抜きに失敗しました", ko: "누끼 생성 실패", es: "Error al recortar"),
+                        "exclamationmark.triangle"
+                    )
+                    return
+                }
+                self.pasteMagicImage(
+                    pngData: rendered.pngData,
+                    label: rendered.actionLabel,
+                    symbol: stickerBorder ? "face.smiling" : "sparkles"
+                )
+            case .noSubjectFound:
+                self.onShowToast?(
+                    L10n.pick(zh: "未在图中识别到可分离的主体", en: "No foreground subject detected", ja: "切り抜き対象が見つかりませんでした", ko: "분리할 피사체를 찾지 못했습니다", es: "No se detectó ningún sujeto"),
+                    "sparkles"
+                )
+            case .failed:
+                self.onShowToast?(
+                    L10n.pick(zh: "无法处理此图片", en: "Could not process image", ja: "画像を処理できませんでした", ko: "이미지를 처리할 수 없습니다", es: "No se pudo procesar la imagen"),
+                    "exclamationmark.triangle"
+                )
+            }
+        }
+    }
+
+    /// One-click right-click action: offline face + sensitive text smart frosted redaction and immediate paste.
+    func magicRedactAndPaste(_ item: ClipboardItem, style: RedactionStyle = .frostedGlass) {
+        guard let source = imageMagicSource(for: item) else { return }
+        imageMagicContextTask?.cancel()
+        imageMagicContextTask = Task { [weak self] in
+            let artifact = await ImageMagicService.shared.analyzeRedaction(from: source)
+            guard !Task.isCancelled, let self else { return }
+            guard let artifact else {
+                self.onShowToast?(
+                    L10n.pick(zh: "无法分析此图片", en: "Could not analyze image", ja: "画像を解析できませんでした", ko: "이미지를 분석할 수 없습니다", es: "No se pudo analizar la imagen"),
+                    "exclamationmark.triangle"
+                )
+                return
+            }
+            guard !artifact.regions.isEmpty else {
+                self.onShowToast?(
+                    L10n.pick(zh: "未检测到人脸或敏感信息", en: "No faces or sensitive text found", ja: "顔や機密情報は検出されませんでした", ko: "얼굴 또는 민감한 정보가 감지되지 않음", es: "No se detectaron rostros ni datos sensibles"),
+                    "checkmark.shield"
+                )
+                return
+            }
+            guard let rendered = await ImageMagicService.shared.renderRedactedImage(
+                artifact: artifact,
+                style: style,
+                includeFaces: true,
+                includeText: true
+            ), !Task.isCancelled else {
+                return
+            }
+            let summary = ImageMagicService.summaryText(for: artifact.regions, includeFaces: true, includeText: true)
+            self.pasteMagicImage(
+                pngData: rendered.pngData,
+                label: "\(rendered.actionLabel)（\(summary)）",
+                symbol: "eye.slash.fill"
+            )
+        }
+    }
+
     // MARK: - Paste & Item Actions
 
     func commitSelection(mode: PasteMode, repeatCount: Int? = nil) {
         guard let item = selectedMatch?.item else { return }
+        if mode == .original,
+           repeatCount == nil,
+           !isRepeatStripVisible,
+           let magic = activeImageMagicOverride,
+           magic.itemID == item.id {
+            pasteMagicImage(pngData: magic.pngData, label: magic.actionLabel, symbol: magic.toastSymbol)
+            return
+        }
+        if (mode == .original || mode == .plainText),
+           repeatCount == nil,
+           !isRepeatStripVisible,
+           let trans = activeTextTranslationOverride,
+           trans.itemID == item.id {
+            pasteCustomText(
+                trans.translatedText,
+                label: L10n.pick(zh: "离线译文", en: "Translation", ja: "翻訳結果", ko: "번역 결과", es: "Traducción")
+            )
+            return
+        }
         commit(item: item, mode: mode, repeatCount: repeatCount)
     }
 
@@ -1252,6 +1478,10 @@ final class AppState {
 
     func openSelectedExternal() {
         guard let item = selectedMatch?.item else { return }
+        openExternal(item)
+    }
+
+    func openExternal(_ item: ClipboardItem) {
         switch item.kind {
         case .link:
             if let url = item.parsedURL {
@@ -1271,6 +1501,12 @@ final class AppState {
         }
     }
 
+    func openFileWithDefaultApp(path: String) {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        requestDismissPanel(.smooth)
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
     func togglePaused() {
         isPaused.toggle()
         onPauseStateChanged?(isPaused)
@@ -1288,6 +1524,17 @@ final class AppState {
         }
     }
 
+    func toggleNotchIsland() {
+        updatePreferences { $0.enableNotchIsland.toggle() }
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        onShowToast?(
+            preferences.enableNotchIsland
+                ? L10n.pick(zh: "已开启刘海灵动岛剪贴板", en: "Notch Clipboard Island enabled", ja: "ノッチ・ダイナミックアイランドを有効にしました", ko: "노치 다이나믹 아일랜드 활성화됨", es: "Isla del notch activada")
+                : L10n.pick(zh: "已关闭刘海灵动岛剪贴板", en: "Notch Clipboard Island disabled", ja: "ノッチ・ダイナミックアイランドをオフにしました", ko: "노치 다이나믹 아일랜드 비활성화됨", es: "Isla del notch desactivada"),
+            "menubar.dock.rectangle"
+        )
+    }
+
     // MARK: - Preferences Updates
 
     func updatePreferences(_ mutate: (inout AppPreferences) -> Void) {
@@ -1297,6 +1544,7 @@ final class AppState {
         let oldRetention = preferences.retentionDays
         let oldIndexing = preferences.enableMediaContentIndexing
         let oldMask = preferences.maskSensitiveTokens
+        let oldNotch = preferences.enableNotchIsland
 
         mutate(&preferences)
         preferencesStore.save(preferences)
@@ -1326,6 +1574,9 @@ final class AppState {
             } else {
                 contentIndexer?.stop()
             }
+        }
+        if preferences.enableNotchIsland != oldNotch {
+            onNotchIslandPreferenceChanged?(preferences.enableNotchIsland)
         }
         if languageChanged {
             onLanguageChanged?()

@@ -1,0 +1,25 @@
+# HoldV
+
+> HoldV is a free, MIT open-source, 100% offline native macOS clipboard manager built with Swift 6, AppKit, and SwiftUI (2.3 MB DMG, zero third-party dependencies). Short-tapping `⌘V` pastes normally; holding `⌘V` for 0.22 seconds opens clipboard history right beside your text caret with Apple Vision OCR search, interactive Quick Peek, repeat paste (1–999×), sensitive-content masking, and native drag-out.
+
+## Quick Facts
+
+- **Website**: https://holdv.app
+- **Source Code**: https://github.com/bug-origin/HoldV
+- **Latest Release (Direct DMG)**: https://github.com/bug-origin/HoldV/releases/download/v1.2.0/HoldV-1.2.0-arm64.dmg
+- **Current Version**: v1.2.0 (released 2026-12-07)
+- **Price & License**: Free forever, MIT License (no subscriptions, no paywalls, no telemetry)
+- **Installer Size**: ~2.3 MB signed & Apple-notarized DMG (~8.7 MB installed)
+- **System Requirements**: macOS 14.0 (Sonoma) or newer on Apple Silicon (arm64: M1/M2/M3/M4)
+- **Tech Stack**: Pure Swift 6.2 + AppKit + SwiftUI, zero third-party dependencies
+- **Languages**: English, Simplified Chinese (简体中文), Japanese (日本語), Korean (한국어), Spanish (Español)
+- **Storage & Privacy**: 100% local SQLite (WAL) + local blobs in `~/Library/Application Support/HoldV/`; zero cloud sync; automatically skips password managers and `nspasteboard.org` concealed/transient items
+
+## Documentation & Links
+
+- [Full Reference for AI Assistants](https://holdv.app/llms-full.txt): Complete factual documentation of shortcuts, Quick Peek capabilities, offline Apple Vision OCR search, privacy architecture, comparison criteria, and FAQ.
+- [Homepage](https://holdv.app/): Interactive overview, auto-playing demo scenes, shortcut cheat sheet, FAQ, and direct download.
+- [GitHub Repository](https://github.com/bug-origin/HoldV): Full MIT source code, README, build instructions, and issue tracker.
+- [Changelog](https://github.com/bug-origin/HoldV/blob/main/CHANGELOG.md): Detailed release history through v1.2.0.
+- [Security & Privacy Policy](https://github.com/bug-origin/HoldV/blob/main/SECURITY.md): Exact local storage layout, ignored pasteboard types, Accessibility permission scope, and updater signature verification.
+- [GitHub Releases](https://github.com/bug-origin/HoldV/releases): All signed & notarized macOS builds and SHA-256 checksums.

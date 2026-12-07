@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: PasteboardMonitor?
     private var commandVInterceptor: CommandVInterceptor?
     private var panelController: FloatingPanelController?
+    private var notchIslandController: NotchIslandController?
     private var menuBarController: MenuBarController?
     private var settingsController: SettingsWindowController?
     private var updateWindowController: UpdateWindowController?
@@ -43,6 +44,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             let panel = FloatingPanelController(appState: state)
             self.panelController = panel
+
+            let notchIsland = NotchIslandController(appState: state)
+            notchIsland.onRequestOpenFullPanel = { [weak panel] in
+                panel?.toggle(anchoredTo: nil)
+            }
+            notchIsland.isPopupOpenProvider = { [weak panel] in
+                panel?.isVisible ?? false
+            }
+            self.notchIslandController = notchIsland
+
+            panel.onWillShow = { [weak notchIsland] in
+                notchIsland?.collapseImmediatelyIfOpen()
+            }
 
             let settings = SettingsWindowController(appState: state)
             self.settingsController = settings
@@ -100,6 +114,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             state.onNewCapturePulse = { [weak menuBar] in
                 menuBar?.triggerCapturePulse()
+            }
+            state.onItemCaptured = { [weak notchIsland] item in
+                notchIsland?.showInhaleConfirmation(for: item)
+            }
+            state.onNotchIslandPreferenceChanged = { [weak notchIsland] enabled in
+                notchIsland?.setEnabled(enabled && AccessibilityService.isTrusted)
             }
             state.onOpenSettings = { [weak settings] in
                 settings?.show()
@@ -177,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
         }
         accessibilityGuide.dismissAll()
+        notchIslandController?.stop()
         appState?.stopBackgroundServices()
         commandVInterceptor?.stop()
         monitor?.stop()
@@ -215,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             monitor?.start()
             let cmdVActive = commandVInterceptor?.syncWithEnvironment() ?? false
             state.isCommandVInterceptorActive = cmdVActive
+            notchIslandController?.setEnabled(state.preferences.enableNotchIsland)
             menuBarController?.updateIcon(pulsing: false)
 
             // Pre-warm both floating panels & top-page thumbnails silently so the very first Hold ⌘V has zero jank
@@ -264,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hasStartedCoreServices = false
         commandVInterceptor?.stop()
         monitor?.stop()
+        notchIslandController?.setEnabled(false)
         appState?.stopBackgroundServices()
         panelController?.dismiss(immediately: true)
         appState?.isAccessibilityTrusted = false

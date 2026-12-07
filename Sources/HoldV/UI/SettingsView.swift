@@ -490,6 +490,39 @@ private struct GeneralSettingsPage: View {
                         )
                     )
                     cardDivider
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(L10n.pick(
+                                zh: "开启 MacBook 刘海灵动岛剪贴板",
+                                en: "Enable MacBook Notch Clipboard Island",
+                                ja: "MacBook ノッチ・ダイナミックアイランドを有効にする",
+                                ko: "MacBook 노치 다이나믹 아일랜드 클립보드 켜기",
+                                es: "Activar Isla de portapapeles en el notch"
+                            ))
+                            .font(.system(size: 13))
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { appState.preferences.enableNotchIsland },
+                                set: { val in appState.updatePreferences { $0.enableNotchIsland = val } }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+                        Text(L10n.pick(
+                            zh: "复制 ⌘C 时刘海丝滑吸入确认；鼠标移至刘海展开卡片栏随手拖取，也可将文件/图片直接拖进刘海存入（非刘海屏自动切换为顶部悬浮胶囊）",
+                            en: "Smooth inhale confirmation on ⌘C; hover the notch to open the card deck, or drop files/images into the notch to save (adapts to a top pill on external displays)",
+                            ja: "⌘C コピー時にノッチへ滑らかに吸入確認。ホバーで履歴カードを展開し、ファイルや画像のドロップ保存にも対応（外部ディスプレイでは上部ピル表示）",
+                            ko: "⌘C 복사 시 노치 흡입 확인, 노치 호버 시 카드 데크가 펼쳐지며 파일·이미지 드롭 저장 지원 (외장 모니터에서는 상단 캡슐로 자동 전환)",
+                            es: "Confirmación fluida al copiar con ⌘C; pasa el cursor por el notch para desplegar tarjetas o suelta archivos en él (cápsula superior en pantallas externas)"
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    cardDivider
                     settingsToggleRow(
                         title: L10n.pick(zh: "复制新内容时菜单栏轻闪烁确认", en: "Subtle menu bar pulse on new copy", ja: "コピー時にメニューバーアイコンを軽く点滅", ko: "새 항목 복사 시 메뉴 막대 아이콘 깜빡임", es: "Destello sutil en la barra al copiar"),
                         isOn: Binding(

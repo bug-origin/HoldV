@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>https://holdv.app/</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://holdv.app/assets/og-card.png</image:loc>
+      <image:title>HoldV — Free Offline Native macOS Clipboard Manager</image:title>
+      <image:caption>Tap ⌘V to paste normally; hold ⌘V for 0.22s for frosted-glass clipboard history, Apple Vision OCR search, and drag-out on macOS.</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://holdv.app/assets/icon.png</image:loc>
+      <image:title>HoldV App Icon</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://holdv.app/llms.txt</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://holdv.app/llms-full.txt</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+</urlset>

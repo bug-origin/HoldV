@@ -198,7 +198,12 @@ final class AutoPasteService {
     }
 
     /// Saves decoded Base64 / SVG / video-frame image bytes directly to `~/Desktop` with a unique filename.
-    func saveRawImageDataToDesktop(_ imageData: Data, isSVG: Bool, suggestedExtension: String = "png") -> URL? {
+    func saveRawImageDataToDesktop(
+        _ imageData: Data,
+        isSVG: Bool,
+        suggestedExtension: String = "png",
+        prefix: String = "HoldV"
+    ) -> URL? {
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop", isDirectory: true)
         let outputData: Data
@@ -216,7 +221,7 @@ final class AutoPasteService {
             ext = suggestedExtension.isEmpty ? "png" : suggestedExtension
         }
         do {
-            return try UniqueFileSaver.saveData(outputData, toDirectory: desktop, prefix: "HoldV", fileExtension: ext)
+            return try UniqueFileSaver.saveData(outputData, toDirectory: desktop, prefix: prefix, fileExtension: ext)
         } catch {
             logger.error("Failed to save converted image to Desktop: \(error.localizedDescription, privacy: .public)")
             return nil

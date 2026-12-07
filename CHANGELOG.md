@@ -5,6 +5,29 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-07
+
+### Added
+- **120Hz MacBook Notch Clipboard Island (Optional, Toggleable in Preferences & Menu Bar)**:
+  - **Pure GPU `CADisplayLink` + `CAShapeLayer` Dynamic Island**: Symmetrically blooms straight out of the physical MacBook notch (or top-center floating pill on external monitors) with independent X/Y liquid damped springs, Retina 2× specular glass rim, live Bezier silhouette masking, and 0% idle GPU usage.
+  - **Magnetic Copy-Inhale Confirmation**: Every `⌘C` smoothly stretches the notch wings to preview the copied image thumbnail, color orb, or app badge alongside an emerald checkmark before magnetically inhaling it back into the notch.
+  - **Hover Deck, Drag-In / Drag-Out & 120Hz Morphing Inline Search**: Hover the notch to reveal recent clips, drag files/images/text directly into the notch to save, or drag cards straight out to paste. Click the `🔍` button to smoothly morph it into an inline live search pill (`FuzzySearchEngine` + IME-safe + `↩` instant paste) that automatically collapses back into the `🔍` icon when blurred empty.
+- **Offline Vision Magic Wand (One-Click Cutout Stickers + Smart Screenshot Privacy Redact)**:
+  - **Subject Lift & Die-Cut White-Border Sticker (`VNGenerateForegroundInstanceMaskRequest`)**: Lift any foreground subject completely offline on Neural Engine to paste as a transparent PNG (with an optional die-cut white sticker border + soft drop shadow) directly from Quick Peek or right-click menu.
+  - **Smart Screenshot Privacy Redact (`VNDetectFaceRectanglesRequest` + Word-Level OCR + Sensitive Span Detector)**: Automatically detects and obscures faces, phone numbers, emails, China IDs (ISO 7064), bank cards (Luhn/UnionPay), API keys/JWT/`.env` secrets, IPv4 addresses, and 1-line/2-line SMS OTPs with adaptive frosted blur or mosaic blocks.
+  - **Pearlescent 120Hz Reveal Animations**: Soft Apple Intelligence-inspired luminous rim, subtle floating sparkles, GPU subject contour lift sweep, and staggered privacy lock-on reveals (`↩` pastes the active cutout/redacted PNG; `Esc` restores original).
+- **Live Smart Chips & Native macOS 15+ Offline Translation**:
+  - **Instant Local Smart Chips**: Automatically evaluates math expressions (`2890 * 0.85`, `15% of 2800`), converts units (`68°F`, `5'11"`, `24px ↔ rem`, `2.5 GB`), converts timezones (`3pm EST`, `明天 3pm EST`), and shows offline reference currency conversions directly in Quick Peek for one-click paste.
+  - **On-Device Offline Translation (`Translation.framework`)**: Clean bottom-right translate button in text Quick Peek translates foreign copy completely offline on macOS 15+ (`↩` pastes translation; `Esc` returns to original).
+
+### Improved
+- **Clickable Quick Peek Shortcut Pills with Icons**:
+  - Every shortcut hint in Quick Peek (`🧭 打开 ⌘O` for links, `📄 路径 ⇧↩` & `📁 访达 ⌘O` for files, `𝐓 纯文本 ⇧↩` for rich text, `▶ 系统播放 ⌘O` for video) is now a hover-reactive clickable button alongside its keyboard shortcut.
+- **Ultra-Smooth, Beginner-Friendly Onboarding & Accessibility Helper**:
+  - Auto-registers HoldV into macOS Accessibility on first setup so brand-new users immediately see HoldV in System Settings ready to toggle on, paired with Touch ID/password reassurance and a progressive 12-second stale-TCC rescue link.
+  - Upgraded the floating Accessibility helper pill with live magnetic tracking around System Settings, smart 4-side non-overlapping docking (never covering bottom-left `+ / −` buttons), directional pointers, and a breathing dashed `Drag me` icon cue.
+  - Redesigned the post-authorization guide into a compact 3-card pure-visual animated walkthrough (`Hold ⌘V` interactive press-to-try demo, Notch Island + Drag demo, and interactive Magic Preview demo) with zero walls of text across all 5 languages.
+
 ## [1.1.4] - 2026-12-06
 
 ### Added

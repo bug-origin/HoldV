@@ -248,6 +248,12 @@ struct ClipboardPanelView: View {
                                 onSaveImageToDesktop: {
                                     appState.saveImageToDesktop(vm.item)
                                 },
+                                onMagicCutoutPaste: { stickerBorder in
+                                    appState.magicCutoutAndPaste(vm.item, stickerBorder: stickerBorder)
+                                },
+                                onMagicRedactPaste: {
+                                    appState.magicRedactAndPaste(vm.item)
+                                },
                                 onEditAlias: {
                                     appState.beginEditingAlias(for: vm.item)
                                 },
@@ -647,6 +653,8 @@ private struct MistyClipboardRow: View, Equatable {
     let onCompressImagePaste: () -> Void
     let onCopyAsBase64: () -> Void
     let onSaveImageToDesktop: () -> Void
+    let onMagicCutoutPaste: (Bool) -> Void
+    let onMagicRedactPaste: () -> Void
     let onEditAlias: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
@@ -798,6 +806,29 @@ private struct MistyClipboardRow: View, Equatable {
             }
 
             if item.kind == .image || vm.fileCategory == .image {
+                Divider()
+                Button(L10n.pick(
+                    zh: "一键抠图并粘贴 (透明 PNG)",
+                    en: "Lift Subject & Paste (Transparent PNG)",
+                    ja: "背景を切り抜いてペースト (透過 PNG)",
+                    ko: "피사체 누끼 붙여넣기 (투명 PNG)",
+                    es: "Recortar sujeto y pegar (PNG transparente)"
+                )) { onMagicCutoutPaste(false) }
+                Button(L10n.pick(
+                    zh: "制作贴纸并粘贴 (白边 PNG)",
+                    en: "Make Sticker & Paste (White Border)",
+                    ja: "白フチステッカーを作成してペースト",
+                    ko: "흰 테두리 스티커로 붙여넣기",
+                    es: "Crear sticker con borde blanco y pegar"
+                )) { onMagicCutoutPaste(true) }
+                Button(L10n.pick(
+                    zh: "智能隐私打码并粘贴",
+                    en: "Smart Privacy Redact & Paste",
+                    ja: "顔・機密情報を自動ぼかし＆ペースト",
+                    ko: "얼굴·민감정보 자동 모자이크 후 붙여넣기",
+                    es: "Censurar rostros y datos sensibles y pegar"
+                )) { onMagicRedactPaste() }
+                Divider()
                 Button(L10n.pick(zh: "压缩并粘贴 (JPG)", en: "Compress & Paste (JPG)", ja: "圧縮してペースト (JPG)", ko: "압축 후 붙여넣기 (JPG)", es: "Comprimir y pegar (JPG)")) { onCompressImagePaste() }
                 Button(L10n.pick(zh: "复制为 Base64 (Data-URI)", en: "Copy as Base64 (Data-URI)", ja: "Base64 としてコピー", ko: "Base64로 복사 (Data-URI)", es: "Copiar como Base64 (Data-URI)")) { onCopyAsBase64() }
                 Button(L10n.pick(zh: "保存图片到桌面", en: "Save Image to Desktop", ja: "画像をデスクトップに保存", ko: "데스크탑에 이미지 저장", es: "Guardar imagen en el Escritorio")) { onSaveImageToDesktop() }

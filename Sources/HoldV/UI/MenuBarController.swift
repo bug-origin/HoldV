@@ -166,6 +166,21 @@ final class MenuBarController: NSObject {
         pauseItem.target = self
         menu.addItem(pauseItem)
 
+        let notchItem = NSMenuItem(
+            title: L10n.pick(
+                zh: "刘海灵动岛剪贴板",
+                en: "Notch Clipboard Island",
+                ja: "ノッチ・ダイナミックアイランド",
+                ko: "노치 다이나믹 아일랜드",
+                es: "Isla de portapapeles (Notch)"
+            ),
+            action: #selector(handleToggleNotchIsland),
+            keyEquivalent: ""
+        )
+        notchItem.state = appState.preferences.enableNotchIsland ? .on : .off
+        notchItem.target = self
+        menu.addItem(notchItem)
+
         menu.addItem(.separator())
 
         let clearItem = NSMenuItem(
@@ -253,6 +268,10 @@ final class MenuBarController: NSObject {
 
     @objc private func handleTogglePause() {
         appState.togglePaused()
+    }
+
+    @objc private func handleToggleNotchIsland() {
+        appState.toggleNotchIsland()
     }
 
     @objc private func handleOpenAccessibility() {

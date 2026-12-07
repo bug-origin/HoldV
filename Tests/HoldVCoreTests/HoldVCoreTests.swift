@@ -1679,3 +1679,163 @@ struct InteractivePreviewCoreTests {
         #expect(json.contains(#""Role" : "Clipboard""#))
     }
 }
+
+@Suite("Screenshot Smart Privacy Redaction Detector")
+struct PrivacyRedactionDetectorTests {
+    @Test("Surgically extracts embedded phones, emails, API keys, and .env secrets while leaving surrounding copy untouched")
+    func detectsMixedSensitiveSpansInChatAndTerminalLines() throws {
+        let chatLine = "我的手机号是 138-1234-5678，发你邮箱 alice.chen@company.com 谢谢"
+        let chatSpans = PrivacyRedactionDetector.detectSpans(in: chatLine)
+        #expect(chatSpans.count == 2)
+        #expect(chatSpans[0].category == .phone)
+        #expect(chatSpans[0].matchedText == "138-1234-5678")
+        #expect(String(chatLine[chatSpans[0].range]) == "138-1234-5678")
+        #expect(chatSpans[1].category == .email)
+        #expect(chatSpans[1].matchedText == "alice.chen@company.com")
+
+        // Terminal .env line: ONLY the secret value is redacted, keeping the variable key readable
+        let envLine = #"OPENAI_API_KEY="sk-proj-1234567890abcdefghijklmnop9a2f""#
+        let envSpans = PrivacyRedactionDetector.detectSpans(in: envLine)
+        #expect(envSpans.count == 1)
+        #expect(envSpans[0].category == .secret)
+        #expect(envSpans[0].matchedText == "sk-proj-1234567890abcdefghijklmnop9a2f")
+
+        let passwordLine = "DB_PASS=Sup3rS3cret!99"
+        let passSpans = PrivacyRedactionDetector.detectSpans(in: passwordLine)
+        #expect(passSpans.count == 1)
+        #expect(passSpans[0].category == .secret)
+        #expect(passSpans[0].matchedText == "Sup3rS3cret!99")
+
+        // Placeholder values must NOT trigger false-positive redaction
+        let placeholderLine = "API_KEY=<your_api_key_here>"
+        #expect(PrivacyRedactionDetector.detectSpans(in: placeholderLine).isEmpty)
+
+        // Bearer token & AWS access key
+        let authLine = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456789"
+        let authSpans = PrivacyRedactionDetector.detectSpans(in: authLine)
+        #expect(authSpans.count == 1)
+        #expect(authSpans[0].category == .secret)
+        #expect(authSpans[0].matchedText.hasPrefix("eyJ"))
+    }
+
+    @Test("Detects valid Chinese IDs, bank cards, IPv4 addresses, and 1-line or 2-line SMS OTPs without false positives")
+    func detectsIDsCardsIPsAndWrappedOTPsAccurately() throws {
+        // Valid 18-digit China ID (passes ISO 7064 MOD 11-2 checksum: 11010519491231002X)
+        let idLine = "身份证：11010519491231002X"
+        let idSpans = PrivacyRedactionDetector.detectSpans(in: idLine)
+        #expect(idSpans.count == 1)
+        #expect(idSpans[0].category == .idCard)
+        #expect(idSpans[0].matchedText == "11010519491231002X")
+
+        // Invalid checksum 18-digit order number must NOT be misclassified as an ID card
+        let fakeOrder = "订单号：110105194912310021"
+        #expect(!PrivacyRedactionDetector.detectSpans(in: fakeOrder).contains { $0.category == .idCard })
+
+        // Valid Luhn credit card number
+        let cardLine = "Card 4242 4242 4242 4242"
+        let cardSpans = PrivacyRedactionDetector.detectSpans(in: cardLine)
+        #expect(cardSpans.count == 1)
+        #expect(cardSpans[0].category == .bankCard)
+
+        // Single-line SMS OTP preserves card tail number & year
+        let smsLine = "2026年提醒：尾号1234，您的验证码为 482910，5分钟内有效"
+        let smsSpans = PrivacyRedactionDetector.detectSpans(in: smsLine)
+        #expect(smsSpans.count == 1)
+        #expect(smsSpans[0].category == .otp)
+        #expect(smsSpans[0].matchedText == "482910")
+
+        // Two-line wrapped SMS OTP (marker on previous OCR line, code on current line)
+        let wrappedSpans = PrivacyRedactionDetector.detectSpans(
+            in: "482910",
+            previousLineContext: "Your HoldV verification code is:"
+        )
+        #expect(wrappedSpans.count == 1)
+        #expect(wrappedSpans[0].category == .otp)
+        #expect(wrappedSpans[0].matchedText == "482910")
+
+        // IPv4 detection vs normal version strings & dates
+        let sshLine = "ssh root@192.168.1.42 -p 22"
+        let sshSpans = PrivacyRedactionDetector.detectSpans(in: sshLine)
+        #expect(sshSpans.count == 1)
+        #expect(sshSpans[0].category == .ipAddress)
+        #expect(sshSpans[0].matchedText == "192.168.1.42")
+
+        // Clean normal UI copy, dates, prices, and version numbers produce ZERO false positives
+        #expect(PrivacyRedactionDetector.detectSpans(in: "HoldV v1.1.4 发布于 2026-12-07，仅 2.3 MB").isEmpty)
+        #expect(PrivacyRedactionDetector.detectSpans(in: "Listen on 0.0.0.0:8080").isEmpty)
+    }
+}
+
+@Suite("Live Smart Chips & Notch Island Preferences")
+struct LiveSmartChipAndNotchTests {
+    @Test("Evaluates safe arithmetic, percentage phrases, and currency expressions without false positives on dates or phones")
+    func evaluatesMathExpressionsSafely() throws {
+        let m1 = try #require(LiveSmartChipEngine.analyze("2890 * 0.85").first)
+        #expect(m1.kind == .math)
+        #expect(m1.pasteValue == "2456.5")
+        #expect(m1.displayText == "= 2,456.5")
+
+        let m2 = try #require(LiveSmartChipEngine.analyze("(1280 + 640) / 3").first)
+        #expect(m2.pasteValue == "640")
+
+        let m3 = try #require(LiveSmartChipEngine.analyze("15% of 2800").first)
+        #expect(m3.pasteValue == "420")
+
+        let m4 = try #require(LiveSmartChipEngine.analyze("$49.99 * 3").first)
+        #expect(m4.pasteValue == "$149.97")
+
+        let m5 = try #require(LiveSmartChipEngine.analyze("2^10").first)
+        #expect(m5.pasteValue == "1024")
+
+        // Must NOT trigger math on dates, phone numbers, versions, or standalone numbers
+        #expect(LiveSmartChipEngine.analyze("2026-12-07").isEmpty)
+        #expect(LiveSmartChipEngine.analyze("138-1234-5678").isEmpty)
+        #expect(LiveSmartChipEngine.analyze("1.1.4").isEmpty)
+        #expect(LiveSmartChipEngine.analyze("42").isEmpty)
+    }
+
+    @Test("Converts temperatures, lengths, heights, weights, speeds, data sizes, CSS px/rem, timezones, and offline currencies")
+    func convertsUnitsTimezonesAndCurrencies() throws {
+        let temp = try #require(LiveSmartChipEngine.analyze("68°F").first)
+        #expect(temp.kind == .unit)
+        #expect(temp.pasteValue == "20°C")
+
+        let height = try #require(LiveSmartChipEngine.analyze("5'11\"").first)
+        #expect(height.kind == .unit)
+        #expect(height.pasteValue == "180.3 cm")
+
+        let css = try #require(LiveSmartChipEngine.analyze("24px").first)
+        #expect(css.kind == .unit)
+        #expect(css.pasteValue == "1.5rem")
+
+        let data = try #require(LiveSmartChipEngine.analyze("2.5 GB").first)
+        #expect(data.kind == .unit)
+        #expect(data.pasteValue == "2560 MB")
+
+        // Timezone conversion: "3pm EST" (-05:00) on 2026-12-07 -> Beijing (+08:00) next day 04:00
+        let beijingTZ = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        let fixedNow = Date(timeIntervalSince1970: 1_796_623_200) // 2026-12-07 14:00:00 +08:00 (01:00 EST same day)
+        try L10n.withLanguage(.zhHans) {
+            let tzChip = try #require(LiveSmartChipEngine.analyze("3pm EST", now: fixedNow, localTimeZone: beijingTZ).first)
+            #expect(tzChip.kind == .timezone)
+            #expect(tzChip.displayText.contains("北京时间"))
+            #expect(tzChip.displayText.contains("次日"))
+            #expect(tzChip.displayText.contains("04:00"))
+
+            // Offline currency conversion for $49.99 under zh-Hans -> CNY estimate
+            let fx = try #require(LiveSmartChipEngine.analyze("$49.99").first)
+            #expect(fx.kind == .currency)
+            #expect(fx.displayText.hasPrefix("≈ ¥"))
+        }
+
+        // Backward-compatible AppPreferences decoding for enableNotchIsland
+        let legacyJSON = #"{"commandVMode":"longPress","commandVLongPressMs":220}"#
+        let decodedLegacy = try JSONDecoder().decode(AppPreferences.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.enableNotchIsland == true)
+
+        var custom = AppPreferences()
+        custom.enableNotchIsland = false
+        let roundTripped = try JSONDecoder().decode(AppPreferences.self, from: try JSONEncoder().encode(custom))
+        #expect(roundTripped.enableNotchIsland == false)
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "HoldV — Native macOS Clipboard Manager",
+  "short_name": "HoldV",
+  "description": "Free, offline, 2.3 MB native macOS clipboard manager. Tap ⌘V to paste normally; hold ⌘V for 0.22s to browse history right at your caret.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
+  "icons": [
+    {
+      "src": "/assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/assets/icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

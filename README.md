@@ -27,11 +27,11 @@ Requires macOS 14.0 (Sonoma) or newer on Apple Silicon.
 
 ### Direct Download
 
-Download the signed and notarized **`HoldV-1.1.4-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) (or [holdv.app](https://holdv.app)) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
+Download the signed and notarized **`HoldV-1.2.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) (or [holdv.app](https://holdv.app)) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
 
 ### First-Time Setup
 
-HoldV needs macOS **Accessibility** permission to tell short tap vs. long press on `⌘V`, locate the text cursor, and paste selected items. When you first launch HoldV, a short setup window walks you through enabling it (turn on the switch or drag the HoldV icon straight into System Settings → Accessibility), followed by an interactive 3-page Quick Guide & Shortcut Cheat Sheet (always re-accessible from the Menu Bar, popup `•••`, or Preferences).
+HoldV needs macOS **Accessibility** permission to tell short tap vs. long press on `⌘V`, locate the text cursor, and paste selected items. When you first launch HoldV, a streamlined one-button setup registers HoldV in System Settings automatically with a live-docked helper pill, followed by a crisp 3-card interactive visual walkthrough (always re-accessible from the Menu Bar, popup `•••`, or Preferences).
 
 ### Build from Source
 
@@ -83,6 +83,9 @@ Hovering or moving through the list shows a preview pane on the side:
 
 ### Search & Utilities
 
+- **MacBook Notch Clipboard Island (Optional)**: Copy-inhale confirmation on every `⌘C`, hover the MacBook notch (or top-center on external monitors) to bloom a 120Hz OLED card deck, drag items in or out directly, and click `🔍` for a smoothly morphing inline search pill. Toggle anytime in Preferences or Menu Bar.
+- **Offline Vision Magic Wand**: One-click **Subject Cutout** (transparent PNG or die-cut white-border sticker via `VNGenerateForegroundInstanceMaskRequest`) and **Smart Privacy Redact** (auto-blurs faces, phones, emails, IDs, bank cards, API keys, and OTPs) directly in Quick Peek or right-click menu.
+- **Live Smart Chips & Offline Translation**: Instant local math, unit, timezone, and offline reference currency chips, plus a bottom-right on-device **Offline Translate** button on macOS 15+ (`Translation.framework`, zero network).
 - **Local Content Search**: Background Apple Vision indexing lets you search text inside screenshots/photos (OCR), QR codes, common objects/scenes, video keyframes, PDFs, and `.docx` / `.xlsx` / `.pptx` files — all processed locally on your Mac.
 - **QR Codes**: Open or copy QR codes detected in images/videos, or turn any copied text/URL into a QR code from the preview footer.
 - **Right-Click Transforms & Aliases**: Strip tracking parameters from URLs (while preserving regular params and encoding), remove blank lines without losing indentation, format/minify JSON, decode Base64/URLs, switch camelCase/snake_case, or set a custom alias for quick search.

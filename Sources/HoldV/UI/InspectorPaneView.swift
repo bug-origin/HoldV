@@ -23,12 +23,24 @@ struct QuickPeekView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingQRCode = false
     @State private var decodeLinkURL = false
+    @State private var translatedText: String? = nil
+    @State private var isTranslating = false
+    @State private var translationError: String? = nil
     @State private var liveTextSelection = LiveTextSelectionBridge.shared
 
     private var canGenerateQRCode: Bool {
         (item.kind == .link || item.kind == .text || item.kind == .code || item.kind == .color)
             && !item.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && item.plainText.utf8.count <= 1200
+    }
+
+    private var offlineTranslationPlan: OfflineTranslationPlan? {
+        guard item.kind == .text || item.kind == .richText || item.kind == .code else { return nil }
+        if appState.preferences.maskSensitiveTokens,
+           SensitiveContentDetector.detect(in: item.plainText) != nil {
+            return nil
+        }
+        return OfflineTranslationHelper.plan(for: item.plainText, kind: item.kind)
     }
 
     var body: some View {
@@ -39,6 +51,13 @@ struct QuickPeekView: View {
                     qrCodePreviewStage
                         .id("qr-\(item.id.uuidString)")
                         .transition(.opacity)
+                } else if let translated = translatedText {
+                    translatedTextStage(
+                        translated: translated,
+                        targetName: offlineTranslationPlan?.targetDisplayName ?? ""
+                    )
+                    .id("tr-\(item.id.uuidString)")
+                    .transition(.opacity)
                 } else {
                     previewContent
                         .id(item.id)
@@ -48,8 +67,36 @@ struct QuickPeekView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .animation(.easeOut(duration: 0.09), value: item.id)
             .animation(.easeOut(duration: 0.14), value: showingQRCode)
+            .animation(.easeOut(duration: 0.14), value: translatedText != nil)
 
-            if !showingQRCode && shouldShowContentInsightStrip {
+            if let err = translationError {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                    Text(err)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(L10n.pick(zh: "前往设置", en: "Settings", ja: "設定", ko: "설정", es: "Ajustes")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+            }
+
+            if !showingQRCode && translatedText == nil && shouldShowContentInsightStrip {
                 contentInsightStrip
             }
 
@@ -72,6 +119,104 @@ struct QuickPeekView: View {
         .onChange(of: item.id) { _, _ in
             showingQRCode = false
             decodeLinkURL = false
+            translatedText = nil
+            isTranslating = false
+            translationError = nil
+        }
+        .onChange(of: appState.clearImageMagicToken) { _, _ in
+            if translatedText != nil {
+                translatedText = nil
+                isTranslating = false
+                translationError = nil
+            }
+        }
+    }
+
+    private func translatedTextStage(translated: String, targetName: String) -> some View {
+        let isDark = (colorScheme == .dark)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "airplane")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(
+                        L10n.pick(
+                            zh: "离线译文\(targetName.isEmpty ? "" : " · \(targetName)")",
+                            en: "Offline Translation\(targetName.isEmpty ? "" : " · \(targetName)")",
+                            ja: "オフライン翻訳\(targetName.isEmpty ? "" : " · \(targetName)")",
+                            ko: "오프라인 번역\(targetName.isEmpty ? "" : " · \(targetName)")",
+                            es: "Traducción offline\(targetName.isEmpty ? "" : " · \(targetName)")"
+                        )
+                    )
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                }
+                Spacer()
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        translatedText = nil
+                        translationError = nil
+                        appState.activeTextTranslationOverride = nil
+                    }
+                } label: {
+                    Text(L10n.pick(zh: "原文", en: "Original", ja: "原文", ko: "원문", es: "Original"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3.5)
+                        .background(Color.primary.opacity(isDark ? 0.09 : 0.055), in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+
+                Button {
+                    appState.pasteCustomText(
+                        translated,
+                        label: L10n.pick(zh: "离线译文", en: "Translation", ja: "翻訳結果", ko: "번역 결과", es: "Traducción")
+                    )
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Text(L10n.pick(zh: "粘贴译文", en: "Paste", ja: "貼付", ko: "붙여넣기", es: "Pegar"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("↩")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .opacity(0.82)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(translated)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary.opacity(0.95))
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(
+                            Color.accentColor.opacity(isDark ? 0.12 : 0.06),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L10n.pick(zh: "原文", en: "Original", ja: "原文", ko: "원문", es: "Original"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary.opacity(0.68))
+                        Text(item.plainText.prefix(400))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary.opacity(0.78))
+                            .lineLimit(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 2)
+                }
+            }
         }
     }
 
@@ -106,6 +251,7 @@ struct QuickPeekView: View {
 
         case .image:
             AsyncBlobPreviewStage(
+                appState: appState,
                 itemID: item.id,
                 fullKey: item.imageBlobKey,
                 thumbKey: item.thumbnailBlobKey,
@@ -204,27 +350,48 @@ struct QuickPeekView: View {
                 let displayURLText = (decodeLinkURL && canDecodeURL) ? (decodedRaw ?? item.plainText) : item.plainText
 
                 HStack(spacing: 7) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.14))
-                            .frame(width: 30, height: 30)
-                        Image(systemName: url.scheme?.lowercased() == "https" ? "lock.fill" : "globe")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
+                    Button {
+                        appState.openExternal(item)
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                                .frame(width: 30, height: 30)
+                            Image(systemName: url.scheme?.lowercased() == "https" ? "lock.fill" : "globe")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
+                    .buttonStyle(TactileChipButtonStyle())
+                    .help(L10n.pick(zh: "在浏览器中打开 (⌘O)", en: "Open in Browser (⌘O)", ja: "ブラウザで開く (⌘O)", ko: "브라우저에서 열기 (⌘O)", es: "Abrir en el navegador (⌘O)"))
+
                     VStack(alignment: .leading, spacing: 1.5) {
                         Text(url.host ?? L10n.pick(zh: "网页链接", en: "Web Link", ja: "Web リンク", ko: "웹 링크", es: "Enlace web"))
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                        Text(
-                            url.path.isEmpty || url.path == "/"
-                                ? L10n.pick(zh: "按 ⌘O 可直接在浏览器打开", en: "Press ⌘O to open in browser", ja: "⌘O でブラウザで開く", ko: "⌘O로 브라우저에서 열기", es: "Pulsa ⌘O para abrir en el navegador")
-                                : (decodeLinkURL ? (url.path.removingPercentEncoding ?? url.path) : url.path)
-                        )
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary.opacity(0.8))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        if url.path.isEmpty || url.path == "/" {
+                            Button {
+                                appState.openExternal(item)
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "safari")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(L10n.pick(zh: "在浏览器中打开", en: "Open in Browser", ja: "ブラウザで開く", ko: "브라우저에서 열기", es: "Abrir en navegador"))
+                                        .font(.system(size: 10, weight: .medium))
+                                    Text("⌘O")
+                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                        .opacity(0.7)
+                                }
+                                .foregroundStyle(Color.accentColor.opacity(0.92))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(decodeLinkURL ? (url.path.removingPercentEncoding ?? url.path) : url.path)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary.opacity(0.8))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                     Spacer(minLength: 4)
 
@@ -392,6 +559,10 @@ struct QuickPeekView: View {
 
     private var shouldShowContentInsightStrip: Bool {
         guard item.kind == .image || item.kind == .file else { return false }
+        // Give the active Vision Magic action bar uncluttered breathing room
+        if appState.activeImageMagicOverride?.itemID == item.id {
+            return false
+        }
         let hasOCR = item.ocrText?.isEmpty == false
         let hasTags = item.visualTags?.isEmpty == false
         let hasQR = item.detectedQRPayload?.isEmpty == false
@@ -512,7 +683,7 @@ struct QuickPeekView: View {
     // MARK: - Footer
 
     private var footerMetadata: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if let appIcon = AssetCache.shared.appIcon(forBundleID: item.sourceAppBundleID) {
                 Image(nsImage: appIcon)
                     .resizable()
@@ -520,26 +691,66 @@ struct QuickPeekView: View {
             }
             Text(item.sourceAppName ?? L10n.pick(zh: "剪贴板", en: "Clipboard", ja: "クリップボード", ko: "클립보드", es: "Portapapeles"))
                 .lineLimit(1)
+                .truncationMode(.tail)
             Text("·")
                 .opacity(0.5)
             Text(RelativeTimeFormatter.shortString(for: item.updatedAt))
                 .lineLimit(1)
-            Spacer()
-            if item.kind == .richText || item.kind == .file {
-                Text(
-                    item.kind == .file
-                        ? L10n.pick(zh: "⇧↩ 路径 · ⌘O 访达", en: "⇧↩ Path · ⌘O Finder", ja: "⇧↩ パス · ⌘O Finder", ko: "⇧↩ 경로 · ⌘O Finder", es: "⇧↩ Ruta · ⌘O Finder")
-                        : L10n.pick(zh: "⇧↩ 纯文本", en: "⇧↩ Plain Text", ja: "⇧↩ テキスト", ko: "⇧↩ 일반 텍스트", es: "⇧↩ Sin formato")
-                )
-                    .foregroundStyle(.secondary.opacity(0.78))
-                    .lineLimit(1)
+            Spacer(minLength: 4)
+
+            if item.kind == .file {
+                QuickPeekShortcutPill(
+                    symbol: "doc.plaintext",
+                    label: L10n.pick(zh: "路径", en: "Path", ja: "パス", ko: "경로", es: "Ruta"),
+                    shortcut: "⇧↩",
+                    helpText: L10n.pick(zh: "粘贴文件路径 (⇧↩)", en: "Paste file path (⇧↩)", ja: "ファイルパスを貼付 (⇧↩)", ko: "파일 경로 붙여넣기 (⇧↩)", es: "Pegar ruta (⇧↩)")
+                ) {
+                    appState.commit(item: item, mode: .plainText)
+                }
+
+                QuickPeekShortcutPill(
+                    symbol: "folder",
+                    label: L10n.pick(zh: "访达", en: "Finder", ja: "Finder", ko: "Finder", es: "Finder"),
+                    shortcut: "⌘O",
+                    helpText: L10n.pick(zh: "在访达中显示 (⌘O)", en: "Reveal in Finder (⌘O)", ja: "Finder で表示 (⌘O)", ko: "Finder에서 보기 (⌘O)", es: "Mostrar en Finder (⌘O)")
+                ) {
+                    appState.openExternal(item)
+                }
+            } else if item.kind == .richText {
+                QuickPeekShortcutPill(
+                    symbol: "textformat",
+                    label: L10n.pick(zh: "纯文本", en: "Plain", ja: "テキスト", ko: "일반", es: "Texto"),
+                    shortcut: "⇧↩",
+                    helpText: L10n.pick(zh: "以纯文本粘贴 (⇧↩)", en: "Paste as plain text (⇧↩)", ja: "プレーンテキストで貼付 (⇧↩)", ko: "일반 텍스트로 붙여넣기 (⇧↩)", es: "Pegar sin formato (⇧↩)")
+                ) {
+                    appState.commit(item: item, mode: .plainText)
+                }
             } else if item.kind == .link {
-                Text(L10n.pick(zh: "⌘O 浏览器打开", en: "⌘O Open", ja: "⌘O 開く", ko: "⌘O 열기", es: "⌘O Abrir"))
-                    .foregroundStyle(.secondary.opacity(0.78))
-                    .lineLimit(1)
+                QuickPeekShortcutPill(
+                    symbol: "safari",
+                    label: L10n.pick(zh: "打开", en: "Open", ja: "開く", ko: "열기", es: "Abrir"),
+                    shortcut: "⌘O",
+                    helpText: L10n.pick(zh: "在浏览器中打开 (⌘O)", en: "Open in browser (⌘O)", ja: "ブラウザで開く (⌘O)", ko: "브라우저에서 열기 (⌘O)", es: "Abrir en el navegador (⌘O)")
+                ) {
+                    appState.openExternal(item)
+                }
             } else {
                 Text(item.conciseStatText)
                     .lineLimit(1)
+            }
+
+            if let plan = offlineTranslationPlan {
+                OfflineTranslationFooterButton(
+                    appState: appState,
+                    item: item,
+                    plan: plan,
+                    translatedText: $translatedText,
+                    isTranslating: $isTranslating,
+                    translationError: $translationError,
+                    onBeforeTranslate: {
+                        showingQRCode = false
+                    }
+                )
             }
 
             if canGenerateQRCode {
@@ -583,6 +794,61 @@ struct QuickPeekView: View {
     }
 }
 
+/// Interactive hoverable shortcut pill for Quick Peek footer actions (e.g. `safari` + `⌘O`, `folder` + `⌘O`, `⇧↩`).
+/// Clickable directly with mouse/trackpad while also showing the keyboard shortcut cleanly.
+private struct QuickPeekShortcutPill: View {
+    let symbol: String
+    let label: String
+    let shortcut: String
+    let helpText: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(isHovered ? Color.accentColor : Color.secondary.opacity(0.88))
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isHovered ? Color.primary.opacity(0.92) : Color.secondary.opacity(0.88))
+                Text(shortcut)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isHovered ? Color.accentColor.opacity(0.92) : Color.secondary.opacity(0.62))
+            }
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(
+                isHovered
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11)
+                    : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        isHovered
+                            ? Color.accentColor.opacity(0.32)
+                            : Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06),
+                        lineWidth: 0.6
+                    )
+            }
+            .fixedSize()
+        }
+        .buttonStyle(TactileChipButtonStyle())
+        .layoutPriority(1)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .help(helpText)
+    }
+}
+
 // MARK: - Async Semantic Text / Code / Markdown / CSV / JWT / Timestamp Peek
 
 private struct AnalyzedTextPeekView: View {
@@ -603,22 +869,35 @@ private struct AnalyzedTextPeekView: View {
 
     var body: some View {
         let resolved = analyzed ?? TextPreviewCache.shared.cachedPreview(for: item, isDark: isDark)
+        let isMasked = (sensitiveDetection != nil && !revealSensitive)
+        let liveChips: [LiveSmartChip] = isMasked ? [] : LiveSmartChipEngine.analyze(item.plainText)
 
-        Group {
-            if let sensitive = sensitiveDetection, !revealSensitive {
-                maskedSensitiveStage(sensitive)
-            } else if let resolved {
-                content(for: resolved)
-            } else {
-                // Lightweight zero-work instant fallback while background analysis finishes (~1–2ms)
-                ScrollView {
-                    Text(item.plainText.prefix(2048))
-                        .font(item.kind == .code ? .system(size: 11.5, design: .monospaced) : .system(size: 12.5))
-                        .foregroundStyle(.primary.opacity(0.9))
-                        .lineSpacing(3.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 7) {
+            if !isMasked && !liveChips.isEmpty {
+                LiveSmartChipsStripView(
+                    appState: appState,
+                    chips: liveChips,
+                    isDark: isDark
+                )
+            }
+
+            Group {
+                if let sensitive = sensitiveDetection, !revealSensitive {
+                    maskedSensitiveStage(sensitive)
+                } else if let resolved {
+                    content(for: resolved)
+                } else {
+                    // Lightweight zero-work instant fallback while background analysis finishes (~1–2ms)
+                    ScrollView {
+                        Text(item.plainText.prefix(2048))
+                            .font(item.kind == .code ? .system(size: 11.5, design: .monospaced) : .system(size: 12.5))
+                            .foregroundStyle(.primary.opacity(0.9))
+                            .lineSpacing(3.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: item.id) { _, _ in
@@ -1392,7 +1671,6 @@ private struct SingleFileRichPeekView: View {
     let languageRevision: Int
 
     @State private var preview: RichFilePreview?
-    @State private var zoomFullResImage: NSImage?
     @State private var isLiveViewSettled: Bool = false
     @State private var renderedFileMarkdown: AttributedString?
     @State private var showFileMarkdownSource: Bool = false
@@ -1415,7 +1693,6 @@ private struct SingleFileRichPeekView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: "\(path)-\(languageRevision)") {
             isLiveViewSettled = false
-            zoomFullResImage = nil
             renderedFileMarkdown = nil
             showFileMarkdownSource = false
 
@@ -1665,11 +1942,32 @@ private struct SingleFileRichPeekView: View {
                 .environment(\.colorScheme, .dark)
                 .padding(7)
             } else {
-                let parts = [
-                    info.durationSeconds.map(FilePreviewService.formatDuration),
-                    L10n.pick(zh: "⌘O 系统播放", en: "⌘O Open", ja: "⌘O 再生", ko: "⌘O 열기", es: "⌘O Abrir")
-                ].compactMap { $0 }.joined(separator: " · ")
-                floatingPillBadge(parts)
+                Button {
+                    appState.openFileWithDefaultApp(path: info.path)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        if let dur = info.durationSeconds {
+                            Text(FilePreviewService.formatDuration(dur))
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            Text("·").opacity(0.5)
+                        }
+                        Text(L10n.pick(zh: "系统播放", en: "Open", ja: "再生", ko: "열기", es: "Abrir"))
+                            .font(.system(size: 10, weight: .medium))
+                        Text("⌘O")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .opacity(0.72)
+                    }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
+                }
+                .buttonStyle(TactileChipButtonStyle())
+                .padding(7)
+                .help(L10n.pick(zh: "使用系统默认播放器打开 (⌘O)", en: "Open with system player (⌘O)", ja: "システムプレーヤーで開く (⌘O)", ko: "기본 플레이어로 열기 (⌘O)", es: "Abrir con el reproductor del sistema (⌘O)"))
             }
         }
     }
@@ -1778,34 +2076,15 @@ private struct SingleFileRichPeekView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let img = info.thumbnail {
-                ZoomableMediaStage(
+                ImageMagicPreviewStage(
+                    appState: appState,
+                    itemID: itemID,
+                    magicSource: ImageMagicSource(cacheKey: "file:\(info.path)", fileURL: URL(fileURLWithPath: info.path)),
                     resetID: "imgfile-\(info.path)",
-                    allowRotate: true,
-                    cornerRadius: 10,
-                    enableDoubleClickZoomAt1x: !hasDetectedText
-                ) { transform in
-                    let displayImg = (transform.isZoomed ? zoomFullResImage : nil) ?? img
-                    Group {
-                        if transform.isTransformed {
-                            Image(nsImage: displayImg)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
-                                .scaleEffect(transform.scale)
-                                .offset(transform.offset)
-                        } else {
-                            LiveTextImageView(
-                                itemID: itemID,
-                                cacheKey: "file-\(info.path)",
-                                image: img
-                            )
-                        }
-                    }
-                    .task(id: transform.isZoomed) {
-                        guard transform.isZoomed, zoomFullResImage == nil else { return }
+                    previewImage: img,
+                    highResLoader: {
                         let targetPath = info.path
-                        let loaded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                        return await Task.detached(priority: .userInitiated) { () -> NSImage? in
                             let url = URL(fileURLWithPath: targetPath)
                             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                             let opts: [CFString: Any] = [
@@ -1817,23 +2096,32 @@ private struct SingleFileRichPeekView: View {
                                 ?? CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
                             return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                         }.value
-                        if !Task.isCancelled, let loaded {
-                            zoomFullResImage = loaded
-                        }
-                    }
-                }
+                    },
+                    liveTextCacheKey: "file-\(info.path)",
+                    hasDetectedText: hasDetectedText,
+                    bottomTrailingBadge: {
+                        let dims = (info.pixelWidth != nil && info.pixelHeight != nil)
+                            ? "\(info.pixelWidth!) × \(info.pixelHeight!)"
+                            : nil
+                        let animTag = L10n.pick(zh: "动图", en: "Animated", ja: "アニメ", ko: "애니메이션", es: "Animado")
+                        let badge = [info.isAnimatedImage ? animTag : nil, dims].compactMap { $0 }.joined(separator: " · ")
+                        return badge.isEmpty ? nil : badge
+                    }()
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 genericFileCard(info: info)
             }
 
-            let dims = (info.pixelWidth != nil && info.pixelHeight != nil)
-                ? "\(info.pixelWidth!) × \(info.pixelHeight!)"
-                : nil
-            let animTag = L10n.pick(zh: "动图", en: "Animated", ja: "アニメ", ko: "애니메이션", es: "Animado")
-            let badge = [info.isAnimatedImage ? animTag : nil, dims].compactMap { $0 }.joined(separator: " · ")
-            if !badge.isEmpty {
-                floatingPillBadge(badge)
+            if info.isAnimatedImage && isLiveViewSettled {
+                let dims = (info.pixelWidth != nil && info.pixelHeight != nil)
+                    ? "\(info.pixelWidth!) × \(info.pixelHeight!)"
+                    : nil
+                let animTag = L10n.pick(zh: "动图", en: "Animated", ja: "アニメ", ko: "애니메이션", es: "Animado")
+                let badge = [animTag, dims].compactMap { $0 }.joined(separator: " · ")
+                if !badge.isEmpty {
+                    floatingPillBadge(badge)
+                }
             }
         }
     }
@@ -2676,13 +2964,19 @@ enum RelativeTimeFormatter {
 }
 
 private struct AsyncBlobPreviewStage: View {
+    let appState: AppState
     let itemID: UUID
     let fullKey: String?
     let thumbKey: String?
     let hasDetectedText: Bool
     let blobs: BlobStorage
     @State private var fullImage: NSImage?
-    @State private var ultraResImage: NSImage?
+
+    private var magicSource: ImageMagicSource? {
+        guard let key = fullKey ?? thumbKey else { return nil }
+        let url = blobs.url(forKey: key)
+        return ImageMagicSource(cacheKey: "blob:\(key)", fileURL: url)
+    }
 
     var body: some View {
         let highRes = fullImage ?? AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960)
@@ -2690,42 +2984,23 @@ private struct AsyncBlobPreviewStage: View {
 
         ZStack {
             if let highRes {
-                ZoomableMediaStage(
+                ImageMagicPreviewStage(
+                    appState: appState,
+                    itemID: itemID,
+                    magicSource: magicSource,
                     resetID: "blob-\(itemID.uuidString)",
-                    allowRotate: true,
-                    cornerRadius: 10,
-                    enableDoubleClickZoomAt1x: !hasDetectedText
-                ) { transform in
-                    let displayImg = (transform.isZoomed ? ultraResImage : nil) ?? highRes
-                    Group {
-                        if transform.isTransformed {
-                            Image(nsImage: displayImg)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
-                                .scaleEffect(transform.scale)
-                                .offset(transform.offset)
-                        } else {
-                            LiveTextImageView(
-                                itemID: itemID,
-                                cacheKey: "blob-hi-\(fullKey ?? thumbKey ?? itemID.uuidString)",
-                                image: highRes
-                            )
-                        }
-                    }
-                    .task(id: transform.isZoomed) {
-                        guard transform.isZoomed, ultraResImage == nil else { return }
-                        let loaded = await AssetCache.shared.loadBlobImageAsync(
+                    previewImage: highRes,
+                    highResLoader: {
+                        await AssetCache.shared.loadBlobImageAsync(
                             forKey: fullKey ?? thumbKey,
                             blobs: blobs,
                             maxPixels: 2800
                         )
-                        if !Task.isCancelled, let loaded {
-                            ultraResImage = loaded
-                        }
-                    }
-                }
+                    },
+                    liveTextCacheKey: "blob-hi-\(fullKey ?? thumbKey ?? itemID.uuidString)",
+                    hasDetectedText: hasDetectedText,
+                    bottomTrailingBadge: nil
+                )
             } else if let thumbFallback {
                 Image(nsImage: thumbFallback)
                     .resizable()
@@ -2740,7 +3015,6 @@ private struct AsyncBlobPreviewStage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: fullKey) {
-            ultraResImage = nil
             if let cached = AssetCache.shared.cachedBlobImage(forKey: fullKey, maxPixels: 960) {
                 fullImage = cached
                 return
@@ -2750,6 +3024,1109 @@ private struct AsyncBlobPreviewStage: View {
                 blobs: blobs,
                 maxPixels: 960
             )
+        }
+    }
+}
+
+// MARK: - Offline Vision Magic Wand Stage (Subject Lift / Die-Cut Sticker + Smart Privacy Redact)
+
+private struct ImageMagicPreviewStage: View {
+    private enum ActiveMode: Equatable {
+        case original
+        case cutout
+        case redact
+    }
+
+    let appState: AppState
+    let itemID: UUID
+    let magicSource: ImageMagicSource?
+    let resetID: String
+    let previewImage: NSImage
+    let highResLoader: @MainActor () async -> NSImage?
+    let liveTextCacheKey: String
+    let hasDetectedText: Bool
+    let bottomTrailingBadge: String?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var ultraResImage: NSImage?
+    @State private var activeMode: ActiveMode = .original
+    @State private var isProcessing: Bool = false
+    @State private var processingMode: ActiveMode = .original
+
+    // Cutout & Sticker state
+    @State private var liftArtifact: SubjectLiftArtifact?
+    @State private var stickerBorder: Bool = false
+    @State private var subjectLiftBounce: Bool = false
+
+    // Smart Privacy Redact state
+    @State private var redactArtifact: RedactionArtifact?
+    @State private var redactStyle: RedactionStyle = .frostedGlass
+    @State private var includeFaces: Bool = true
+    @State private var includeText: Bool = true
+
+    // Live rendered output & Apple Intelligence / Photos Lift reveal feedback
+    @State private var renderedResult: ImageMagicRenderedResult?
+    @State private var inlineNotice: (text: String, symbol: String)?
+    @State private var activeTask: Task<Void, Never>?
+    @State private var noticeTask: Task<Void, Never>?
+    @State private var contourRevealToken: Int = 0
+    @State private var redactRevealToken: Int = 0
+
+    private var isMagicActive: Bool {
+        activeMode != .original && renderedResult != nil
+    }
+
+    var body: some View {
+        let _ = appState.languageRevision
+        VStack(spacing: 7) {
+            ZStack {
+                ZoomableMediaStage(
+                    resetID: "\(resetID)-\(activeMode)",
+                    allowRotate: true,
+                    cornerRadius: 10,
+                    enableDoubleClickZoomAt1x: activeMode != .original || !hasDetectedText
+                ) { transform in
+                    if let magicImg = renderedResult?.previewImage, activeMode != .original {
+                        ZStack {
+                            if activeMode == .cutout {
+                                CheckerboardBackdrop(tileSize: 8)
+                                    .opacity(colorScheme == .dark ? 0.55 : 0.72)
+                                    .transition(.opacity)
+                            }
+                            Image(nsImage: magicImg)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .overlay {
+                                    if activeMode == .cutout,
+                                       let contourImg = renderedResult?.contourImage,
+                                       contourRevealToken > 0 {
+                                        SubjectLiftContourRevealOverlay(
+                                            contourImage: contourImg,
+                                            triggerToken: contourRevealToken
+                                        )
+                                        .allowsHitTesting(false)
+                                    } else if activeMode == .redact,
+                                              let artifact = redactArtifact,
+                                              redactRevealToken > 0 {
+                                        let activeRegions = artifact.regions.filter {
+                                            $0.category.isFace ? includeFaces : includeText
+                                        }
+                                        RedactionLockOnRevealOverlay(
+                                            regions: activeRegions,
+                                            triggerToken: redactRevealToken
+                                        )
+                                        .allowsHitTesting(false)
+                                    }
+                                }
+                                .padding(activeMode == .cutout ? 8 : 0)
+                                .shadow(
+                                    color: activeMode == .cutout
+                                        ? Color.black.opacity(stickerBorder ? 0.14 : 0.28)
+                                        : .clear,
+                                    radius: activeMode == .cutout ? (subjectLiftBounce ? 14 : 9) : 0,
+                                    y: activeMode == .cutout ? (subjectLiftBounce ? 6 : 3) : 0
+                                )
+                                .scaleEffect(subjectLiftBounce && !reduceMotion ? 1.048 : 1.0)
+                                .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
+                                .scaleEffect(transform.scale)
+                                .offset(transform.offset)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        let displayImg = (transform.isZoomed ? ultraResImage : nil) ?? previewImage
+                        Group {
+                            if transform.isTransformed {
+                                Image(nsImage: displayImg)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .aspectRatio(contentMode: .fit)
+                                    .rotationEffect(.degrees(Double(transform.quarterTurns) * 90.0))
+                                    .scaleEffect(transform.scale)
+                                    .offset(transform.offset)
+                            } else {
+                                LiveTextImageView(
+                                    itemID: itemID,
+                                    cacheKey: liveTextCacheKey,
+                                    image: previewImage
+                                )
+                            }
+                        }
+                        .task(id: transform.isZoomed) {
+                            guard transform.isZoomed, ultraResImage == nil else { return }
+                            let loaded = await highResLoader()
+                            if !Task.isCancelled, let loaded {
+                                ultraResImage = loaded
+                            }
+                        }
+                    }
+                }
+                .overlay {
+                    if isProcessing {
+                        AppleIntelligenceScanOverlay(cornerRadius: 10)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if magicSource != nil {
+                        magicTriggerPill
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let notice = inlineNotice {
+                        HStack(spacing: 5) {
+                            Image(systemName: notice.symbol)
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(notice.text)
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.96))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .environment(\.colorScheme, .dark)
+                        .shadow(color: Color.black.opacity(0.22), radius: 8, y: 2)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !isMagicActive, inlineNotice == nil, let badge = bottomTrailingBadge {
+                        floatingPillBadge(badge)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if isMagicActive {
+                activeMagicToolbar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: isMagicActive)
+        .animation(.easeOut(duration: 0.16), value: isProcessing)
+        .animation(.easeOut(duration: 0.16), value: inlineNotice?.text)
+        .onChange(of: itemID) { _, _ in
+            resetMagicState(clearAppOverride: false)
+            ultraResImage = nil
+        }
+        .onChange(of: appState.clearImageMagicToken) { _, _ in
+            if activeMode != .original {
+                resetMagicState(clearAppOverride: false)
+            }
+        }
+        .onDisappear {
+            activeTask?.cancel()
+            noticeTask?.cancel()
+        }
+    }
+
+    // MARK: - Top-Right Floating Vision Magic Pill
+
+    private var magicTriggerPill: some View {
+        HStack(spacing: 2) {
+            Button {
+                if activeMode == .cutout && !isProcessing {
+                    resetMagicState(clearAppOverride: true)
+                } else {
+                    runCutout()
+                }
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .symbolEffect(.pulse, isActive: isProcessing && processingMode == .cutout)
+                    Text(L10n.pick(zh: "抠图", en: "Cutout", ja: "切抜", ko: "누끼", es: "Recorte"))
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(activeMode == .cutout ? Color.white : Color.white.opacity(0.92))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3.5)
+                .background(
+                    activeMode == .cutout ? Color.accentColor : Color.clear,
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(TactileChipButtonStyle())
+            .help(L10n.pick(
+                zh: "离线一键抠图 / 制作白边贴纸（透明 PNG）",
+                en: "Offline subject cutout & white-border sticker (transparent PNG)",
+                ja: "オフライン背景切り抜き・白フチステッカー（透過 PNG）",
+                ko: "오프라인 피사체 누끼 및 흰 테두리 스티커 (투명 PNG)",
+                es: "Recorte sin conexión y sticker con borde blanco (PNG transparente)"
+            ))
+
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 0.5, height: 11)
+
+            Button {
+                if activeMode == .redact && !isProcessing {
+                    resetMagicState(clearAppOverride: true)
+                } else {
+                    runSmartRedact()
+                }
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "eye.slash.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .symbolEffect(.pulse, isActive: isProcessing && processingMode == .redact)
+                    Text(L10n.pick(zh: "打码", en: "Redact", ja: "ぼかし", ko: "가림", es: "Ocultar"))
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(activeMode == .redact ? Color.white : Color.white.opacity(0.92))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3.5)
+                .background(
+                    activeMode == .redact ? Color.accentColor : Color.clear,
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(TactileChipButtonStyle())
+            .help(L10n.pick(
+                zh: "离线智能打码：自动识别人脸、手机号、邮箱、API Key 与验证码",
+                en: "Offline smart redact: auto-blur faces, phones, emails, API keys & OTPs",
+                ja: "オフライン自動ぼかし：顔・電話番号・メール・APIキー・認証コードを検出",
+                ko: "오프라인 스마트 가림: 얼굴·전화번호·이메일·API 키·인증번호 자동 모자이크",
+                es: "Censura sin conexión: oculta rostros, teléfonos, correos, claves API y códigos"
+            ))
+        }
+        .padding(2.5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            if isProcessing {
+                AppleIntelligencePillRim()
+                    .allowsHitTesting(false)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .shadow(color: Color.black.opacity(0.18), radius: 6, y: 1.5)
+        .padding(7)
+    }
+
+    // MARK: - Bottom Active Magic Action Bar
+
+    private var activeMagicToolbar: some View {
+        HStack(spacing: 5) {
+            // Restore original
+            Button {
+                resetMagicState(clearAppOverride: true)
+                Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Circle())
+            }
+            .buttonStyle(TactileChipButtonStyle())
+            .help(L10n.pick(zh: "还原原图 (Esc)", en: "Restore Original (Esc)", ja: "元に戻す (Esc)", ko: "원본 복원 (Esc)", es: "Restaurar original (Esc)"))
+
+            if activeMode == .cutout {
+                // Hand-journal Die-Cut White Sticker Border toggle (<15ms GPU re-composite)
+                Button {
+                    stickerBorder.toggle()
+                    rerenderCutout()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: stickerBorder ? "checkmark.circle.fill" : "sparkles.rectangle.stack")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(L10n.pick(zh: "贴纸白边", en: "Sticker", ja: "白フチ", ko: "스티커 테두리", es: "Sticker"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(stickerBorder ? Color.white : Color.primary.opacity(0.88))
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        stickerBorder
+                            ? Color.accentColor
+                            : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(TactileChipButtonStyle())
+                .help(L10n.pick(
+                    zh: "自动添加手账白边与柔和阴影，秒变微信/Telegram 表情贴纸",
+                    en: "Add die-cut white outline & soft shadow for instant chat stickers",
+                    ja: "白いフチと影を付けてステッカー化",
+                    ko: "흰색 스티커 테두리와 그림자 추가",
+                    es: "Añade borde blanco y sombra tipo pegatina"
+                ))
+
+                if let res = renderedResult {
+                    Text("\(res.pixelWidth)×\(res.pixelHeight)")
+                        .font(.system(size: 9.5).monospacedDigit())
+                        .foregroundStyle(.secondary.opacity(0.7))
+                        .lineLimit(1)
+                }
+            } else if activeMode == .redact {
+                // Frosted Glass vs Pixel Mosaic style segmented toggle
+                HStack(spacing: 1) {
+                    ForEach(RedactionStyle.allCases, id: \.self) { style in
+                        let selected = (redactStyle == style)
+                        Button {
+                            guard redactStyle != style else { return }
+                            redactStyle = style
+                            rerenderRedaction()
+                        } label: {
+                            Text(style.title)
+                                .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.8))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    selected
+                                        ? (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.88))
+                                        : Color.clear,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Capsule())
+
+                // Selective Face / Sensitive Text toggles
+                if let art = redactArtifact {
+                    let fullSummary = ImageMagicService.summaryText(
+                        for: art.regions,
+                        includeFaces: includeFaces,
+                        includeText: includeText
+                    )
+                    if art.faceCount > 0 {
+                        redactScopeToggleChip(
+                            symbol: "face.smiling",
+                            count: art.faceCount,
+                            active: includeFaces,
+                            tooltip: "\(L10n.pick(zh: "切换人脸打码", en: "Toggle face redaction", ja: "顔のぼかし切替", ko: "얼굴 가림 전환", es: "Alternar rostros")) · \(fullSummary)"
+                        ) {
+                            includeFaces.toggle()
+                            rerenderRedaction()
+                        }
+                    }
+                    if art.textCount > 0 {
+                        redactScopeToggleChip(
+                            symbol: "lock.shield.fill",
+                            count: art.textCount,
+                            active: includeText,
+                            tooltip: "\(L10n.pick(zh: "切换敏感信息打码", en: "Toggle sensitive text redaction", ja: "機密テキスト切替", ko: "민감정보 가림 전환", es: "Alternar datos sensibles")) · \(fullSummary)"
+                        ) {
+                            includeText.toggle()
+                            rerenderRedaction()
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let res = renderedResult {
+                // Save PNG to Desktop
+                Button {
+                    appState.saveMagicPNGToDesktop(pngData: res.pngData, prefix: res.desktopPrefix)
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Circle())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+                .help(L10n.pick(zh: "保存 PNG 到桌面", en: "Save PNG to Desktop", ja: "PNG をデスクトップに保存", ko: "데스크탑에 PNG 저장", es: "Guardar PNG en el Escritorio"))
+
+                // Prominent Paste (Enter) button
+                Button {
+                    let symbol = activeMode == .cutout
+                        ? (stickerBorder ? "face.smiling" : "sparkles")
+                        : "eye.slash.fill"
+                    appState.pasteMagicImage(pngData: res.pngData, label: res.actionLabel, symbol: symbol)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(L10n.pick(zh: "粘贴", en: "Paste", ja: "貼付", ko: "붙여넣기", es: "Pegar"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("↩")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .opacity(0.82)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(TactileChipButtonStyle())
+                .help(L10n.pick(
+                    zh: "直接按回车键也可立即粘贴",
+                    en: "Or press Return to paste immediately",
+                    ja: "Return キーでもすぐペーストできます",
+                    ko: "Return 키를 눌러 바로 붙여넣을 수도 있습니다",
+                    es: "También puedes pulsar Intro para pegar al instante"
+                ))
+            }
+        }
+    }
+
+    private func redactScopeToggleChip(
+        symbol: String,
+        count: Int,
+        active: Bool,
+        tooltip: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.secondary.opacity(0.65))
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 4)
+            .background(
+                active
+                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.13)
+                    : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(TactileChipButtonStyle())
+        .help(tooltip)
+    }
+
+    // MARK: - Offline Neural Engine Actions
+
+    private func runCutout() {
+        guard let source = magicSource else { return }
+        activeTask?.cancel()
+        inlineNotice = nil
+        let isCached = ImageMagicService.shared.cachedSubjectLift(forKey: source.cacheKey) != nil
+        processingMode = .cutout
+        if !isCached {
+            isProcessing = true
+        }
+
+        let targetItemID = itemID
+        let wantsSticker = stickerBorder
+        let startedAt = ContinuousClock.now
+        activeTask = Task {
+            let outcome = await ImageMagicService.shared.extractSubjectLift(from: source)
+            guard !Task.isCancelled, itemID == targetItemID else { return }
+
+            switch outcome {
+            case .ready(let artifact):
+                liftArtifact = artifact
+                guard let rendered = await ImageMagicService.shared.renderSubjectCutout(
+                    artifact: artifact,
+                    stickerBorder: wantsSticker
+                ), !Task.isCancelled, itemID == targetItemID else {
+                    isProcessing = false
+                    return
+                }
+                // Let the Apple Intelligence aurora halo complete at least one silky breath (~380ms) on cold runs
+                if !isCached && !reduceMotion {
+                    let elapsed = startedAt.duration(to: .now)
+                    let minDisplay = Duration.milliseconds(380)
+                    if elapsed < minDisplay {
+                        try? await Task.sleep(for: minDisplay - elapsed)
+                    }
+                }
+                guard !Task.isCancelled, itemID == targetItemID else { return }
+                renderedResult = rendered
+                activeMode = .cutout
+                isProcessing = false
+                publishAppOverride(rendered, symbol: wantsSticker ? "face.smiling" : "sparkles")
+                contourRevealToken &+= 1
+                triggerSubjectLiftBounce()
+
+            case .noSubjectFound:
+                isProcessing = false
+                showInlineNotice(
+                    L10n.pick(zh: "未识别到可分离主体", en: "No foreground subject found", ja: "対象が見つかりません", ko: "피사체를 찾지 못함", es: "Sin sujeto detectable"),
+                    symbol: "sparkles"
+                )
+
+            case .failed:
+                isProcessing = false
+                showInlineNotice(
+                    L10n.pick(zh: "无法处理此图片", en: "Could not process image", ja: "画像を処理できません", ko: "이미지 처리 실패", es: "Error al procesar"),
+                    symbol: "exclamationmark.triangle"
+                )
+            }
+        }
+    }
+
+    private func rerenderCutout() {
+        guard let artifact = liftArtifact else { return }
+        activeTask?.cancel()
+        let targetItemID = itemID
+        let wantsSticker = stickerBorder
+        activeTask = Task {
+            guard let rendered = await ImageMagicService.shared.renderSubjectCutout(
+                artifact: artifact,
+                stickerBorder: wantsSticker
+            ), !Task.isCancelled, itemID == targetItemID else {
+                return
+            }
+            renderedResult = rendered
+            publishAppOverride(rendered, symbol: wantsSticker ? "face.smiling" : "sparkles")
+            contourRevealToken &+= 1
+            triggerSubjectLiftBounce()
+        }
+    }
+
+    private func runSmartRedact() {
+        guard let source = magicSource else { return }
+        activeTask?.cancel()
+        inlineNotice = nil
+        let isCached = ImageMagicService.shared.cachedRedaction(forKey: source.cacheKey) != nil
+        processingMode = .redact
+        if !isCached {
+            isProcessing = true
+        }
+
+        let targetItemID = itemID
+        let style = redactStyle
+        let startedAt = ContinuousClock.now
+        activeTask = Task {
+            let artifact = await ImageMagicService.shared.analyzeRedaction(from: source)
+            guard !Task.isCancelled, itemID == targetItemID else { return }
+
+            guard let artifact else {
+                isProcessing = false
+                showInlineNotice(
+                    L10n.pick(zh: "无法分析此图片", en: "Could not analyze image", ja: "画像を解析できません", ko: "이미지 분석 실패", es: "Error al analizar"),
+                    symbol: "exclamationmark.triangle"
+                )
+                return
+            }
+
+            guard !artifact.regions.isEmpty else {
+                isProcessing = false
+                showInlineNotice(
+                    L10n.pick(zh: "未检测到人脸或敏感信息", en: "No faces or sensitive info found", ja: "顔や機密情報は未検出", ko: "얼굴·민감정보 미감지", es: "Sin rostros ni datos sensibles"),
+                    symbol: "checkmark.shield"
+                )
+                return
+            }
+
+            redactArtifact = artifact
+            includeFaces = artifact.faceCount > 0
+            includeText = artifact.textCount > 0
+            let useFaces = includeFaces
+            let useText = includeText
+
+            guard let rendered = await ImageMagicService.shared.renderRedactedImage(
+                artifact: artifact,
+                style: style,
+                includeFaces: useFaces,
+                includeText: useText
+            ), !Task.isCancelled, itemID == targetItemID else {
+                isProcessing = false
+                return
+            }
+
+            if !isCached && !reduceMotion {
+                let elapsed = startedAt.duration(to: .now)
+                let minDisplay = Duration.milliseconds(380)
+                if elapsed < minDisplay {
+                    try? await Task.sleep(for: minDisplay - elapsed)
+                }
+            }
+            guard !Task.isCancelled, itemID == targetItemID else { return }
+
+            renderedResult = rendered
+            activeMode = .redact
+            isProcessing = false
+            publishAppOverride(rendered, symbol: "eye.slash.fill")
+            redactRevealToken &+= 1
+            Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+
+            let summary = ImageMagicService.summaryText(for: artifact.regions, includeFaces: useFaces, includeText: useText)
+            showInlineNotice(
+                L10n.pick(
+                    zh: "已打码：\(summary)",
+                    en: "Redacted: \(summary)",
+                    ja: "保護済み：\(summary)",
+                    ko: "가림 완료: \(summary)",
+                    es: "Ocultado: \(summary)"
+                ),
+                symbol: "checkmark.shield.fill"
+            )
+        }
+    }
+
+    private func rerenderRedaction() {
+        guard let artifact = redactArtifact else { return }
+        activeTask?.cancel()
+        let targetItemID = itemID
+        let style = redactStyle
+        let useFaces = includeFaces
+        let useText = includeText
+        activeTask = Task {
+            guard let rendered = await ImageMagicService.shared.renderRedactedImage(
+                artifact: artifact,
+                style: style,
+                includeFaces: useFaces,
+                includeText: useText
+            ), !Task.isCancelled, itemID == targetItemID else {
+                return
+            }
+            renderedResult = rendered
+            publishAppOverride(rendered, symbol: "eye.slash.fill")
+            Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+        }
+    }
+
+    private func publishAppOverride(_ result: ImageMagicRenderedResult, symbol: String) {
+        appState.activeImageMagicOverride = ActiveImageMagicOverride(
+            itemID: itemID,
+            pngData: result.pngData,
+            actionLabel: result.actionLabel,
+            toastSymbol: symbol,
+            desktopPrefix: result.desktopPrefix
+        )
+    }
+
+    private func resetMagicState(clearAppOverride: Bool) {
+        activeTask?.cancel()
+        noticeTask?.cancel()
+        isProcessing = false
+        activeMode = .original
+        renderedResult = nil
+        inlineNotice = nil
+        subjectLiftBounce = false
+        contourRevealToken = 0
+        redactRevealToken = 0
+        if clearAppOverride && appState.activeImageMagicOverride?.itemID == itemID {
+            appState.activeImageMagicOverride = nil
+        }
+    }
+
+    private func triggerSubjectLiftBounce() {
+        Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+        guard !reduceMotion else { return }
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.68)) {
+            subjectLiftBounce = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(210))
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                subjectLiftBounce = false
+            }
+        }
+    }
+
+    private func showInlineNotice(_ text: String, symbol: String) {
+        noticeTask?.cancel()
+        inlineNotice = (text, symbol)
+        noticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard !Task.isCancelled else { return }
+            inlineNotice = nil
+        }
+    }
+}
+
+// MARK: - Apple Intelligence × Google Circle-to-Search × iOS Photos Lift Animations
+
+private enum AppleIntelligencePalette {
+    /// Refined, airy macOS Sequoia Apple Intelligence pearlescent spectrum (softened so it whispers rather than shouts).
+    static let spectrum: [Color] = [
+        Color(red: 0.74, green: 0.54, blue: 1.00), // Soft Lavender Violet
+        Color(red: 1.00, green: 0.46, blue: 0.68), // Pearlescent Rose
+        Color(red: 1.00, green: 0.69, blue: 0.48), // Warm Apricot Mist
+        Color(red: 0.46, green: 0.85, blue: 1.00), // Airy Sky Cyan
+        Color(red: 0.58, green: 0.62, blue: 1.00), // Soft Periwinkle
+        Color(red: 0.74, green: 0.54, blue: 1.00)  // Seamless wrap
+    ]
+
+    /// Concave 4-point Gemini / Photos Clean Up crystalline sparkle path (`✦`).
+    static func fourPointStarPath(center: CGPoint, radius: CGFloat, rotation: Double) -> Path {
+        var path = Path()
+        let inner = radius * 0.20
+        for i in 0..<4 {
+            let tipAngle = rotation + Double(i) * (.pi * 0.5)
+            let midAngle = tipAngle + .pi * 0.25
+            let tip = CGPoint(
+                x: center.x + CGFloat(cos(tipAngle)) * radius,
+                y: center.y + CGFloat(sin(tipAngle)) * radius
+            )
+            let waist = CGPoint(
+                x: center.x + CGFloat(cos(midAngle)) * inner,
+                y: center.y + CGFloat(sin(midAngle)) * inner
+            )
+            if i == 0 {
+                path.move(to: tip)
+            } else {
+                path.addLine(to: tip)
+            }
+            path.addQuadCurve(to: CGPoint(
+                x: center.x + CGFloat(cos(tipAngle + .pi * 0.5)) * radius,
+                y: center.y + CGFloat(sin(tipAngle + .pi * 0.5)) * radius
+            ), control: waist)
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// 120Hz Apple Intelligence fluid prismatic perimeter halo + organic mesh aurora wash
+/// + Google Circle-to-Search / Photos Clean Up twinkling stardust field (`.plusLighter`, zero dark dim veil).
+private struct AppleIntelligenceScanOverlay: View {
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startDate = Date()
+
+    /// Deterministic golden-ratio starlight coordinates across normalized `(0...1, 0...1)` canvas.
+    private static let sparkles: [(x: Double, y: Double, phase: Double, size: Double, tintIndex: Int)] = (0..<24).map { idx in
+        let i = Double(idx)
+        let gx = (i * 0.61803398875 + 0.13).truncatingRemainder(dividingBy: 1.0)
+        let gy = (i * 0.38196601125 + 0.27).truncatingRemainder(dividingBy: 1.0)
+        // Inset slightly from outer border so stars dance inside the photo
+        let x = 0.08 + gx * 0.84
+        let y = 0.08 + gy * 0.84
+        let size = 3.2 + (i.truncatingRemainder(dividingBy: 5.0)) * 0.85
+        return (x, y, i * 0.43, size, idx % 5)
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0.4 : timeline.date.timeIntervalSince(startDate)
+            let primaryAngle = Angle.degrees(t * 250.0)
+            let counterAngle = Angle.degrees(-t * 145.0 + 95.0)
+            let breathe = 0.86 + 0.14 * sin(t * 5.2)
+
+            ZStack {
+                // 1. Living Apple Intelligence aurora plasma wash + Google Circle-to-Search twinkling 4-point sparkles
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+
+                    // Soft drifting radial aurora blobs (emulates macOS 15 MeshGradient cleanly on macOS 14+)
+                    let orbs: [(cx: Double, cy: Double, r: Double, color: Color)] = [
+                        (
+                            0.5 + 0.34 * cos(t * 1.9),
+                            0.5 + 0.30 * sin(t * 1.5),
+                            0.60,
+                            Color(red: 0.74, green: 0.54, blue: 1.0).opacity(0.09)
+                        ),
+                        (
+                            0.5 + 0.36 * sin(t * 1.6 + 1.8),
+                            0.5 + 0.28 * cos(t * 2.1 + 0.7),
+                            0.56,
+                            Color(red: 0.46, green: 0.85, blue: 1.0).opacity(0.08)
+                        ),
+                        (
+                            0.5 + 0.30 * cos(t * 2.3 + 3.4),
+                            0.5 + 0.32 * sin(t * 1.8 + 2.5),
+                            0.50,
+                            Color(red: 1.0, green: 0.50, blue: 0.70).opacity(0.07)
+                        )
+                    ]
+
+                    for orb in orbs {
+                        let center = CGPoint(x: w * orb.cx, y: h * orb.cy)
+                        let radius = max(w, h) * orb.r
+                        let grad = Gradient(colors: [orb.color, .clear])
+                        ctx.fill(
+                            Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)),
+                            with: .radialGradient(grad, center: center, startRadius: 0, endRadius: radius)
+                        )
+                    }
+
+                    // Twinkling 4-point Gemini / Photos stardust riding a diagonal organic shimmer wave
+                    let wavePos = ((t * 1.15).truncatingRemainder(dividingBy: 1.65)) - 0.32
+                    for s in Self.sparkles {
+                        let diag = s.x * 0.65 + s.y * 0.35
+                        let waveDist = abs(diag - wavePos)
+                        let waveBoost = exp(-(waveDist * waveDist) / 0.045)
+                        let twinkle = 0.5 + 0.5 * sin(t * 7.4 + s.phase * 4.0)
+                        let intensity = min(1.0, twinkle * 0.38 + waveBoost * 0.85)
+                        guard intensity > 0.08 else { continue }
+
+                        let pt = CGPoint(
+                            x: w * s.x + CGFloat(cos(t * 2.2 + s.phase)) * 2.5,
+                            y: h * s.y + CGFloat(sin(t * 2.0 + s.phase)) * 2.5
+                        )
+                        let r = CGFloat(s.size) * CGFloat(0.45 + intensity * 0.75)
+
+                        // Soft pastel halo behind each star
+                        let tint = AppleIntelligencePalette.spectrum[s.tintIndex]
+                        let haloR = r * 2.2
+                        ctx.fill(
+                            Path(ellipseIn: CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)),
+                            with: .radialGradient(
+                                Gradient(colors: [tint.opacity(intensity * 0.34), .clear]),
+                                center: pt,
+                                startRadius: 0,
+                                endRadius: haloR
+                            )
+                        )
+
+                        // Crisp pure-white 4-point star core
+                        let starPath = AppleIntelligencePalette.fourPointStarPath(
+                            center: pt,
+                            radius: r,
+                            rotation: t * 0.65 + s.phase
+                        )
+                        ctx.fill(starPath, with: .color(Color.white.opacity(intensity * 0.82)))
+                    }
+                }
+                .blendMode(.plusLighter)
+
+                // 2. Apple Intelligence 3-Layer Flowing Prismatic Edge Halo (delicate inward pearlescent glow)
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+                shape
+                    .strokeBorder(
+                        AngularGradient(colors: AppleIntelligencePalette.spectrum, center: .center, angle: primaryAngle),
+                        lineWidth: 13
+                    )
+                    .blur(radius: 12)
+                    .opacity(0.26 * breathe)
+                    .blendMode(.screen)
+
+                shape
+                    .strokeBorder(
+                        AngularGradient(colors: AppleIntelligencePalette.spectrum, center: .center, angle: counterAngle),
+                        lineWidth: 3.6
+                    )
+                    .blur(radius: 3.0)
+                    .opacity(0.48 * breathe)
+                    .blendMode(.plusLighter)
+
+                shape
+                    .strokeBorder(
+                        AngularGradient(colors: AppleIntelligencePalette.spectrum, center: .center, angle: primaryAngle),
+                        lineWidth: 1.15
+                    )
+                    .opacity(0.68)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .onAppear {
+            startDate = Date()
+        }
+    }
+}
+
+/// Delicate rotating Apple Intelligence hairline border hugging the top-right Magic Pill while processing.
+private struct AppleIntelligencePillRim: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startDate = Date()
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0 : timeline.date.timeIntervalSince(startDate)
+            Capsule()
+                .strokeBorder(
+                    AngularGradient(
+                        colors: AppleIntelligencePalette.spectrum,
+                        center: .center,
+                        angle: .degrees(t * 240.0)
+                    ),
+                    lineWidth: 1.0
+                )
+                .opacity(0.75)
+                .shadow(color: Color(red: 0.74, green: 0.54, blue: 1.0).opacity(0.28), radius: 3)
+        }
+        .onAppear { startDate = Date() }
+    }
+}
+
+/// Authentic iOS 18 / macOS Sequoia Photos Lift Subject reveal:
+/// Sweeps a luminous iridescent-white light wave directly along the exact GPU-extracted silhouette contour
+/// over `0.72s`, then stops `TimelineView` completely (0% idle GPU).
+private struct SubjectLiftContourRevealOverlay: View {
+    let contourImage: NSImage
+    let triggerToken: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startDate = Date()
+    @State private var isPlaying = false
+    @State private var stopTask: Task<Void, Never>?
+
+    private let duration: TimeInterval = 0.72
+
+    var body: some View {
+        Group {
+            if isPlaying && !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    let raw = timeline.date.timeIntervalSince(startDate) / duration
+                    let p = min(max(raw, 0.0), 1.0)
+                    // Smooth ease-out curve for the traveling contour wave
+                    let eased = 1.0 - pow(1.0 - p, 2.6)
+                    // Fade in fast (0 -> 0.16), stay radiant, melt away cleanly (0.45 -> 1.0)
+                    let envelope: Double = if p < 0.16 {
+                        p / 0.16
+                    } else {
+                        max(0.0, 1.0 - pow((p - 0.16) / 0.84, 1.7))
+                    }
+
+                    let waveCenter = -0.35 + eased * 1.75
+                    let sweep = LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.12), location: min(1.0, max(0.0, waveCenter - 0.55))),
+                            .init(color: Color(red: 0.74, green: 0.54, blue: 1.0).opacity(0.46), location: min(1.0, max(0.0, waveCenter - 0.24))),
+                            .init(color: Color(red: 0.46, green: 0.85, blue: 1.0).opacity(0.62), location: min(1.0, max(0.0, waveCenter - 0.10))),
+                            .init(color: Color.white.opacity(0.92), location: min(1.0, max(0.0, waveCenter))),
+                            .init(color: Color(red: 1.0, green: 0.52, blue: 0.72).opacity(0.54), location: min(1.0, max(0.0, waveCenter + 0.12))),
+                            .init(color: Color.white.opacity(0.10), location: min(1.0, max(0.0, waveCenter + 0.45)))
+                        ],
+                        startPoint: .bottomLeading,
+                        endPoint: .topTrailing
+                    )
+
+                    let maskView = Image(nsImage: contourImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+
+                    ZStack {
+                        // Outer soft bloom aura
+                        sweep
+                            .mask(maskView)
+                            .blur(radius: 4.5)
+                            .opacity(envelope * 0.55)
+
+                        // Crisp glowing contour trace hugging the subject silhouette
+                        sweep
+                            .mask(maskView)
+                            .blur(radius: 0.5)
+                            .opacity(envelope * 0.85)
+                    }
+                    .blendMode(.plusLighter)
+                }
+            }
+        }
+        .onAppear { startPulse() }
+        .onChange(of: triggerToken) { _, _ in startPulse() }
+        .onDisappear { stopTask?.cancel() }
+    }
+
+    private func startPulse() {
+        stopTask?.cancel()
+        guard !reduceMotion else {
+            isPlaying = false
+            return
+        }
+        startDate = Date()
+        isPlaying = true
+        stopTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int((duration + 0.06) * 1000)))
+            guard !Task.isCancelled else { return }
+            isPlaying = false
+        }
+    }
+}
+
+/// Google Circle-to-Search × Apple Visual Intelligence target lock-on reveal for Smart Redact:
+/// Briefly illuminates each detected face (oval) and phone/email/API key (capsule) with staggered
+/// prismatic glass rings + corner starlight (`✦`) that melt smoothly into the frosted blur over `0.68s`.
+private struct RedactionLockOnRevealOverlay: View {
+    let regions: [RedactionRegion]
+    let triggerToken: Int
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startDate = Date()
+    @State private var isPlaying = false
+    @State private var stopTask: Task<Void, Never>?
+
+    private let duration: TimeInterval = 0.70
+
+    var body: some View {
+        Group {
+            if isPlaying && !reduceMotion && !regions.isEmpty {
+                TimelineView(.animation) { timeline in
+                    let elapsed = timeline.date.timeIntervalSince(startDate)
+                    GeometryReader { geo in
+                        Canvas { ctx, size in
+                            for (idx, region) in regions.enumerated() {
+                                let delay = min(0.18, Double(idx) * 0.032)
+                                let localT = (elapsed - delay) / (duration - delay)
+                                guard localT > 0.0 && localT < 1.0 else { continue }
+
+                                // Crisp lock-in snap (1.12 -> 1.0) + smooth luminous fade out
+                                let scale = 1.0 + 0.12 * pow(1.0 - min(localT * 2.6, 1.0), 2.5)
+                                let alpha: Double = if localT < 0.18 {
+                                    localT / 0.18
+                                } else {
+                                    max(0.0, 1.0 - pow((localT - 0.18) / 0.82, 1.65))
+                                }
+
+                                let nr = region.normalizedTopLeftRect
+                                let baseW = max(10, nr.width * size.width)
+                                let baseH = max(10, nr.height * size.height)
+                                let cx = (nr.minX + nr.width * 0.5) * size.width
+                                let cy = (nr.minY + nr.height * 0.5) * size.height
+                                let w = baseW * CGFloat(scale)
+                                let h = baseH * CGFloat(scale)
+                                let rect = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
+
+                                let shapePath: Path = if region.category.isFace {
+                                    Path(ellipseIn: rect)
+                                } else {
+                                    Path(roundedRect: rect, cornerRadius: min(w, h) * 0.28)
+                                }
+
+                                let tintA = Color(red: 0.46, green: 0.85, blue: 1.0).opacity(alpha * 0.68)
+                                let tintB = Color(red: 0.74, green: 0.54, blue: 1.0).opacity(alpha * 0.68)
+                                let tintC = Color(red: 1.0, green: 0.48, blue: 0.70).opacity(alpha * 0.64)
+                                let strokeGrad = GraphicsContext.Shading.linearGradient(
+                                    Gradient(colors: [tintA, tintB, tintC]),
+                                    startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                                )
+
+                                // Soft translucent white-violet flash fill
+                                ctx.fill(shapePath, with: .color(Color.white.opacity(alpha * 0.13)))
+                                // Soft outer aura stroke
+                                ctx.stroke(shapePath, with: strokeGrad, lineWidth: 2.2)
+                                // Razor white highlight inner edge
+                                ctx.stroke(shapePath, with: .color(Color.white.opacity(alpha * 0.65)), lineWidth: 0.9)
+
+                                // Tiny 4-point Gemini sparkle twinkling at the top-right corner of the locked target
+                                let starPt = CGPoint(x: rect.maxX - 1, y: rect.minY + 1)
+                                let starR = CGFloat(4.5 * sin(min(localT * 1.4, 1.0) * .pi))
+                                if starR > 0.6 {
+                                    let star = AppleIntelligencePalette.fourPointStarPath(
+                                        center: starPt,
+                                        radius: starR,
+                                        rotation: localT * 1.4
+                                    )
+                                    ctx.fill(star, with: .color(Color.white.opacity(alpha * 0.95)))
+                                }
+                            }
+                        }
+                        .blendMode(.plusLighter)
+                    }
+                }
+            }
+        }
+        .onAppear { startPulse() }
+        .onChange(of: triggerToken) { _, _ in startPulse() }
+        .onDisappear { stopTask?.cancel() }
+    }
+
+    private func startPulse() {
+        stopTask?.cancel()
+        guard !reduceMotion else {
+            isPlaying = false
+            return
+        }
+        startDate = Date()
+        isPlaying = true
+        stopTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int((duration + 0.06) * 1000)))
+            guard !Task.isCancelled else { return }
+            isPlaying = false
         }
     }
 }

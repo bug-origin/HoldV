@@ -699,6 +699,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var ignoredApps: [IgnoredApp]
     public var playHapticFeedback: Bool
     public var showMenuBarCapturePulse: Bool
+    public var enableNotchIsland: Bool
     public var enableMediaContentIndexing: Bool
     public var maskSensitiveTokens: Bool
     public var autoCheckForUpdates: Bool
@@ -716,6 +717,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         ignoredApps: [IgnoredApp] = PrivacyPolicy.defaultIgnoredApps,
         playHapticFeedback: Bool = true,
         showMenuBarCapturePulse: Bool = true,
+        enableNotchIsland: Bool = true,
         enableMediaContentIndexing: Bool = true,
         maskSensitiveTokens: Bool = true,
         autoCheckForUpdates: Bool = true
@@ -732,6 +734,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.ignoredApps = ignoredApps
         self.playHapticFeedback = playHapticFeedback
         self.showMenuBarCapturePulse = showMenuBarCapturePulse
+        self.enableNotchIsland = enableNotchIsland
         self.enableMediaContentIndexing = enableMediaContentIndexing
         self.maskSensitiveTokens = maskSensitiveTokens
         self.autoCheckForUpdates = autoCheckForUpdates
@@ -752,6 +755,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.ignoredApps = try c.decodeIfPresent([IgnoredApp].self, forKey: .ignoredApps) ?? PrivacyPolicy.defaultIgnoredApps
         self.playHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .playHapticFeedback) ?? true
         self.showMenuBarCapturePulse = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCapturePulse) ?? true
+        self.enableNotchIsland = try c.decodeIfPresent(Bool.self, forKey: .enableNotchIsland) ?? true
         self.enableMediaContentIndexing = try c.decodeIfPresent(Bool.self, forKey: .enableMediaContentIndexing) ?? true
         self.maskSensitiveTokens = try c.decodeIfPresent(Bool.self, forKey: .maskSensitiveTokens) ?? true
         self.autoCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckForUpdates) ?? true

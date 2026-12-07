@@ -167,7 +167,7 @@ function sampleArtSVG(uid) {
 /* ==========================================================================
    2. State & DOM References
    ========================================================================== */
-let latestDmgUrl = 'https://github.com/bug-origin/HoldV/releases/download/v1.1.4/HoldV-1.1.4-arm64.dmg';
+let latestDmgUrl = 'https://github.com/bug-origin/HoldV/releases/download/v1.2.0/HoldV-1.2.0-arm64.dmg';
 
 async function syncLatestRelease() {
   try {
@@ -184,7 +184,7 @@ async function syncLatestRelease() {
       a.setAttribute('download', dmg.name);
     });
     const sizeMB = (dmg.size / 1048576).toFixed(1);
-    const tag = typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : 'v1.1.4';
+    const tag = typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : 'v1.2.0';
     const meta = document.getElementById('heroMeta');
     if (meta) {
       meta.textContent = `${tag} · ${sizeMB} MB · macOS 14+ · Apple Silicon · Apple Notarized · 5 Languages`;
@@ -531,7 +531,7 @@ async function runSceneTap(runId) {
   if (isReduced()) {
     inputBox.classList.add('is-focused');
     caretEl.style.opacity = '1';
-    pastedEl.textContent = 'HoldV-1.1.4-arm64.dmg';
+    pastedEl.textContent = 'HoldV-1.2.0-arm64.dmg';
     stageStepText.textContent = COPY.s1Step2;
     return;
   }
@@ -547,7 +547,7 @@ async function runSceneTap(runId) {
   const tapPromise = playShortTapHUD(runId);
   await wait(290, runId);
 
-  pastedEl.textContent = 'HoldV-1.1.4-arm64.dmg';
+  pastedEl.textContent = 'HoldV-1.2.0-arm64.dmg';
   trackAnim(
     mAnimate(
       pastedEl,
@@ -866,7 +866,7 @@ async function runSceneRepeat(runId) {
           <div class="demo-row-lead">
             <span class="demo-glyph">{ }</span>
             <div class="demo-row-text">
-              <span class="demo-row-name">{"status":"ok","version":"1.1.4"}</span>
+              <span class="demo-row-name">{"status":"ok","version":"1.2.0"}</span>
               <span class="demo-row-sub">Xcode · JSON · 1m ago</span>
             </div>
           </div>

@@ -40,7 +40,8 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Vision"),
                 .linkedFramework("VisionKit"),
-                .linkedFramework("CoreImage")
+                .linkedFramework("CoreImage"),
+                .linkedFramework("NaturalLanguage")
             ]
         ),
         .testTarget(
