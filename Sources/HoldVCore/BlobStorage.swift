@@ -61,38 +61,44 @@ public struct BlobStorage: Sendable {
         var resolvedHeight = height ?? 0
         var thumbnailKey: String?
 
-        if let source = CGImageSourceCreateWithData(pngData as CFData, nil) {
+        let hashPrefix = String(imageKey.prefix(64))
+        let expectedThumbKey = "\(hashPrefix)_thumb.png"
+        let expectedThumbURL = url(forKey: expectedThumbKey)
+        let thumbAlreadyExists = FileManager.default.fileExists(atPath: expectedThumbURL.path)
+        if thumbAlreadyExists {
+            thumbnailKey = expectedThumbKey
+        }
+
+        if (!thumbAlreadyExists || resolvedWidth == 0 || resolvedHeight == 0),
+           let source = CGImageSourceCreateWithData(pngData as CFData, nil) {
             if resolvedWidth == 0 || resolvedHeight == 0,
                let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
                 resolvedWidth = (props[kCGImagePropertyPixelWidth] as? Int) ?? resolvedWidth
                 resolvedHeight = (props[kCGImagePropertyPixelHeight] as? Int) ?? resolvedHeight
             }
 
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixels,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true
-            ]
+            if !thumbAlreadyExists {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixels,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
 
-            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                let thumbMutableData = NSMutableData()
-                if let dest = CGImageDestinationCreateWithData(
-                    thumbMutableData,
-                    UTType.png.identifier as CFString,
-                    1,
-                    nil
-                ) {
-                    CGImageDestinationAddImage(dest, cgThumb, nil)
-                    if CGImageDestinationFinalize(dest) {
-                        let thumbData = thumbMutableData as Data
-                        let hashPrefix = String(imageKey.prefix(64))
-                        let key = "\(hashPrefix)_thumb.png"
-                        let destURL = url(forKey: key)
-                        if !FileManager.default.fileExists(atPath: destURL.path) {
-                            try thumbData.write(to: destURL, options: .atomic)
+                if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    let thumbMutableData = NSMutableData()
+                    if let dest = CGImageDestinationCreateWithData(
+                        thumbMutableData,
+                        UTType.png.identifier as CFString,
+                        1,
+                        nil
+                    ) {
+                        CGImageDestinationAddImage(dest, cgThumb, nil)
+                        if CGImageDestinationFinalize(dest) {
+                            let thumbData = thumbMutableData as Data
+                            try thumbData.write(to: expectedThumbURL, options: .atomic)
+                            thumbnailKey = expectedThumbKey
                         }
-                        thumbnailKey = key
                     }
                 }
             }

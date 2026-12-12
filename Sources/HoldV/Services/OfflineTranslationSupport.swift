@@ -21,6 +21,8 @@ final class OfflineTranslationHelper {
     static let shared = OfflineTranslationHelper()
 
     private var cache: [String: String] = [:]
+    /// Reused `@MainActor` recognizer eliminating per-clip `NLLanguageRecognizer` CoreNLP allocation overhead.
+    private static let sharedRecognizer = NLLanguageRecognizer()
 
     private init() {}
 
@@ -45,38 +47,85 @@ final class OfflineTranslationHelper {
         cache["\(itemID.uuidString):\(targetCode)"] = text
     }
 
-    /// Evaluates whether a clipboard text item is good natural prose/docs/errors for 1-click offline translation.
+    /// Resolves the natural text to translate for a clipboard item (body text for text/code items,
+    /// or extracted Office/RTF/PDF/Vision OCR text for images and document files).
+    static func translatableSourceText(for item: ClipboardItem) -> String {
+        if item.kind == .file,
+           let path = item.singleExistingFilePath,
+           let richText = FilePreviewService.shared.cachedRichPreview(forPath: path)?.extractedDocumentText,
+           !richText.isEmpty {
+            return richText
+        }
+        if item.kind == .image || item.kind == .file {
+            return (item.ocrText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return item.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Evaluates whether a clipboard text item (or extracted OCR text from an image/file) is good
+    /// natural prose/docs/UI text for 1-click offline translation.
     /// Excludes pure URLs, hex colors, raw JSON, UUIDs, and short 1-char symbols.
-    static func plan(for text: String, kind: ContentKind) -> OfflineTranslationPlan? {
+    static func plan(for text: String, kind: ContentKind, isOCR: Bool = false) -> OfflineTranslationPlan? {
         guard isSystemTranslationAvailable else { return nil }
-        guard kind == .text || kind == .richText || kind == .code else { return nil }
-
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 3, trimmed.count <= 2400 else { return nil }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") { return nil }
-        if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") { return nil }
-        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") { return nil }
-
-        // Require meaningful letters / CJK characters (avoid pure numbers, math, or punctuation)
-        let letterCount = trimmed.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
-        guard letterCount >= 3 else { return nil }
-
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(String(trimmed.prefix(400)))
-        guard let dominant = recognizer.dominantLanguage, dominant != .undetermined else {
-            return nil
+        if isOCR {
+            guard kind == .image || kind == .file else { return nil }
+        } else {
+            guard kind == .text || kind == .richText || kind == .code else { return nil }
         }
 
-        let sourceCode = canonicalLanguageCode(from: dominant)
-        guard supportedOfflineCodes.contains(sourceCode) else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxChars = isOCR ? 4000 : 2400
+        guard trimmed.count >= 3, trimmed.count <= maxChars else { return nil }
+        if !trimmed.contains("\n") && (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")) {
+            return nil
+        }
+        if !isOCR {
+            if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") { return nil }
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") { return nil }
+        }
+
+        // Require meaningful letters / CJK characters (avoid pure numbers, math, or punctuation)
+        var letterCount = 0
+        var cjkCount = 0
+        var asciiLatinCount = 0
+        for scalar in trimmed.prefix(400).unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF) {
+                cjkCount += 1
+                letterCount += 1
+            } else if (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) {
+                asciiLatinCount += 1
+                letterCount += 1
+            } else if CharacterSet.letters.contains(scalar) {
+                letterCount += 1
+            }
+        }
+        guard letterCount >= 3 else { return nil }
+
+        // ~20ns fast-path for clearly Chinese snippets; avoids NLLanguageRecognizer overhead completely.
+        let sourceCode: String
+        if cjkCount >= 3 && cjkCount * 5 >= letterCount {
+            sourceCode = "zh-Hans"
+        } else {
+            let recognizer = sharedRecognizer
+            recognizer.reset()
+            recognizer.processString(String(trimmed.prefix(400)))
+            if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
+                let code = canonicalLanguageCode(from: dominant)
+                guard supportedOfflineCodes.contains(code) else { return nil }
+                sourceCode = code
+            } else if isOCR && asciiLatinCount >= 4 && cjkCount == 0 {
+                // Short English UI labels / button screenshots often return `.undetermined` in CoreNLP
+                sourceCode = "en"
+            } else {
+                return nil
+            }
+        }
 
         // Pick user's native target language (or flip to English when text is already in user's native language)
         let homeCode: String = switch L10n.resolved {
         case .zhHans: "zh-Hans"
         case .en: "en"
-        case .ja: "ja"
-        case .ko: "ko"
-        case .es: "es"
         }
 
         let isSourceChinese = sourceCode.hasPrefix("zh")
@@ -90,11 +139,8 @@ final class OfflineTranslationHelper {
 
         let targetName = localizedTargetName(for: targetCode)
         let title = L10n.pick(
-            zh: "离线译为\(targetName)",
-            en: "Translate → \(targetName)",
-            ja: "\(targetName)にオフライン翻訳",
-            ko: "\(targetName) 오프라인 번역",
-            es: "Traducir → \(targetName)"
+            zh: "译为\(targetName)",
+            en: "Translate → \(targetName)"
         )
         return OfflineTranslationPlan(
             sourceCode: sourceCode,
@@ -138,15 +184,9 @@ final class OfflineTranslationHelper {
     private static func localizedTargetName(for code: String) -> String {
         switch code {
         case "zh-Hans":
-            L10n.pick(zh: "中文", en: "Chinese", ja: "中国語", ko: "중국어", es: "Chino")
+            L10n.pick(zh: "中文", en: "Chinese")
         case "en":
-            L10n.pick(zh: "英文", en: "English", ja: "英語", ko: "영어", es: "Inglés")
-        case "ja":
-            L10n.pick(zh: "日文", en: "Japanese", ja: "日本語", ko: "일본어", es: "Japonés")
-        case "ko":
-            L10n.pick(zh: "韩文", en: "Korean", ja: "韓国語", ko: "한국어", es: "Coreano")
-        case "es":
-            L10n.pick(zh: "西语", en: "Spanish", ja: "スペイン語", ko: "스페인어", es: "Español")
+            L10n.pick(zh: "英文", en: "English")
         default:
             code.uppercased()
         }
@@ -183,11 +223,12 @@ private struct LiveSmartChipPillButton: View {
         case .unit: .teal
         case .timezone: .blue
         case .currency: .orange
+        case .cron: .purple
         }
     }
 
     var body: some View {
-        Button(action: action) {
+                Button(action: action) {
             HStack(spacing: 4.5) {
                 Image(systemName: chip.symbolName)
                     .font(.system(size: 10, weight: .semibold))
@@ -208,7 +249,7 @@ private struct LiveSmartChipPillButton: View {
                     }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoldVTactileButtonStyle())
         .help(chip.detailHint)
     }
 }
@@ -280,18 +321,18 @@ private struct OfflineTranslationFooterButtonMac15: View {
                 .frame(width: 20, height: 18)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoldVTactileButtonStyle())
         .disabled(isTranslating)
         .help(
             translatedText != nil
-                ? L10n.pick(zh: "返回原文预览 (Esc)", en: "Back to original (Esc)", ja: "原文に戻る (Esc)", ko: "원문으로 돌아가기 (Esc)", es: "Volver al original (Esc)")
-                : "\(plan.buttonTitle) · \(L10n.pick(zh: "离线断网可用", en: "Offline on-device", ja: "オフライン対応", ko: "오프라인 지원", es: "Sin conexión"))"
+                ? L10n.pick(zh: "返回原文 (Esc)", en: "Back to original (Esc)")
+                : plan.buttonTitle
         )
         .translationTask(
             translationConfig,
             action: Self.makeTranslationHandler(
                 targetItemID: item.id,
-                sourceText: item.plainText.trimmingCharacters(in: .whitespacesAndNewlines),
+                sourceText: OfflineTranslationHelper.translatableSourceText(for: item),
                 targetCode: plan.targetCode,
                 onSuccess: { targetItemID, targetCode, output in
                     guard item.id == targetItemID else { return }
@@ -311,11 +352,8 @@ private struct OfflineTranslationFooterButtonMac15: View {
                     guard item.id == targetItemID else { return }
                     isTranslating = false
                     translationError = L10n.pick(
-                        zh: "请先在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载离线语言包",
-                        en: "Download offline language pack in System Settings → General → Language & Region → Translation Languages",
-                        ja: "「システム設定 → 一般 → 言語と地域 → 翻訳言語」でオフラインパックをダウンロードしてください",
-                        ko: "'시스템 설정 → 일반 → 언어 및 지역 → 번역 언어'에서 오프라인 언어 팩을 다운로드하세요",
-                        es: "Descarga el paquete en Ajustes del Sistema → General → Idioma y región → Idiomas de traducción"
+                        zh: "请先在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载对应语言包",
+                        en: "Download the language pack in System Settings → General → Language & Region → Translation Languages"
                     )
                 }
             )
@@ -323,6 +361,137 @@ private struct OfflineTranslationFooterButtonMac15: View {
         .onChange(of: item.id) { _, _ in
             translationConfig = nil
         }
+    }
+
+    private nonisolated static func makeTranslationHandler(
+        targetItemID: UUID,
+        sourceText: String,
+        targetCode: String?,
+        onSuccess: @escaping @MainActor (UUID, String, String) -> Void,
+        onFailure: @escaping @MainActor (UUID) -> Void
+    ) -> (TranslationSession) async -> Void {
+        { session in
+            guard let targetCode else { return }
+            do {
+                let response = try await session.translate(sourceText)
+                await onSuccess(targetItemID, targetCode, response.targetText)
+            } catch {
+                await onFailure(targetItemID)
+            }
+        }
+    }
+
+    private func triggerOfflineTranslation() {
+        translationError = nil
+        if let cached = OfflineTranslationHelper.shared.cachedTranslation(itemID: item.id, targetCode: plan.targetCode) {
+            withAnimation(.easeOut(duration: 0.15)) {
+                translatedText = cached
+            }
+            appState.activeTextTranslationOverride = ActiveTextTranslationOverride(
+                itemID: item.id,
+                translatedText: cached
+            )
+            Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+            return
+        }
+
+        isTranslating = true
+        let src = Locale.Language(identifier: plan.sourceCode)
+        let tgt = Locale.Language(identifier: plan.targetCode)
+        if translationConfig == nil {
+            translationConfig = TranslationSession.Configuration(source: src, target: tgt)
+        } else {
+            translationConfig?.source = src
+            translationConfig?.target = tgt
+            translationConfig?.invalidate()
+        }
+    }
+}
+#endif
+
+/// Headless driver that keeps macOS 15+ `TranslationSession` alive in Quick Peek without
+/// occupying visible footer chrome, so the Unified Radial Wheel can invoke offline translation seamlessly.
+struct OfflineTranslationDriver: View {
+    let appState: AppState
+    let item: ClipboardItem
+    let plan: OfflineTranslationPlan?
+    let triggerToken: Int
+
+    @Binding var translatedText: String?
+    @Binding var isTranslating: Bool
+    @Binding var translationError: String?
+
+    var body: some View {
+        #if canImport(Translation)
+        if #available(macOS 15.0, *), let plan {
+            OfflineTranslationDriverMac15(
+                appState: appState,
+                item: item,
+                plan: plan,
+                triggerToken: triggerToken,
+                translatedText: $translatedText,
+                isTranslating: $isTranslating,
+                translationError: $translationError
+            )
+        }
+        #endif
+    }
+}
+
+#if canImport(Translation)
+@available(macOS 15.0, *)
+private struct OfflineTranslationDriverMac15: View {
+    let appState: AppState
+    let item: ClipboardItem
+    let plan: OfflineTranslationPlan
+    let triggerToken: Int
+
+    @Binding var translatedText: String?
+    @Binding var isTranslating: Bool
+    @Binding var translationError: String?
+
+    @State private var translationConfig: TranslationSession.Configuration?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: triggerToken) { _, _ in
+                triggerOfflineTranslation()
+            }
+            .onChange(of: item.id) { _, _ in
+                translationConfig = nil
+            }
+            .translationTask(
+                translationConfig,
+                action: Self.makeTranslationHandler(
+                    targetItemID: item.id,
+                    sourceText: OfflineTranslationHelper.translatableSourceText(for: item),
+                    targetCode: plan.targetCode,
+                    onSuccess: { targetItemID, targetCode, output in
+                        guard item.id == targetItemID else { return }
+                        OfflineTranslationHelper.shared.storeTranslation(output, itemID: targetItemID, targetCode: targetCode)
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            translatedText = output
+                            isTranslating = false
+                            translationError = nil
+                        }
+                        appState.activeTextTranslationOverride = ActiveTextTranslationOverride(
+                            itemID: targetItemID,
+                            translatedText: output
+                        )
+                        Haptics.tap(enabled: appState.preferences.playHapticFeedback)
+                    },
+                    onFailure: { targetItemID in
+                        guard item.id == targetItemID else { return }
+                        isTranslating = false
+                        translationError = L10n.pick(
+                            zh: "请先在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载离线语言包",
+                            en: "Download offline language pack in System Settings → General → Language & Region → Translation Languages"
+                        )
+                    }
+                )
+            )
     }
 
     private nonisolated static func makeTranslationHandler(

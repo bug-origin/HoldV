@@ -29,11 +29,14 @@ for arg in "$@"; do
     esac
 done
 
-echo "==> Building HoldV v${VERSION} (Release, ${ARCH_LABEL})..."
+echo "==> Building HoldV v${VERSION} (Release, ${ARCH_LABEL}, CMO)..."
 cd "$ROOT_DIR"
-swift build -c release --arch arm64
+swift build -c release --arch arm64 \
+    -Xswiftc -cross-module-optimization
 
-BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/HoldV"
+BIN_PATH="$(swift build -c release --arch arm64 \
+    -Xswiftc -cross-module-optimization \
+    --show-bin-path)/HoldV"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "Error: compiled binary not found at $BIN_PATH" >&2
     exit 1
@@ -83,9 +86,6 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <array>
         <string>en</string>
         <string>zh-Hans</string>
-        <string>ja</string>
-        <string>ko</string>
-        <string>es</string>
     </array>
     <key>CFBundleDisplayName</key>
     <string>HoldV</string>

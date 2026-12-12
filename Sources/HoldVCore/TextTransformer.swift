@@ -112,10 +112,7 @@ public enum TextTransformer {
                 id: "clean_url",
                 title: L10n.pick(
                     zh: "去除追踪参数并粘贴",
-                    en: "Strip Tracking Params & Paste",
-                    ja: "トラッキングパラメータを除去してペースト",
-                    ko: "추적 매개변수 제거 후 붙여넣기",
-                    es: "Quitar parámetros de rastreo y pegar"
+                    en: "Strip Tracking Params & Paste"
                 ),
                 result: cleaned.absoluteString
             ))
@@ -126,7 +123,7 @@ public enum TextTransformer {
             if jsonPair.pretty != raw {
                 actions.append(TransformAction(
                     id: "json_pretty",
-                    title: L10n.pick(zh: "格式化 JSON", en: "Format JSON", ja: "JSON を整形", ko: "JSON 정렬", es: "Formatear JSON"),
+                    title: L10n.pick(zh: "格式化 JSON", en: "Format JSON"),
                     result: jsonPair.pretty
                 ))
             }
@@ -135,10 +132,7 @@ public enum TextTransformer {
                     id: "json_minify",
                     title: L10n.pick(
                         zh: "压缩为单行 JSON",
-                        en: "Minify JSON",
-                        ja: "JSON を1行に圧縮",
-                        ko: "JSON 한 줄로 압축",
-                        es: "Minificar JSON"
+                        en: "Minify JSON"
                     ),
                     result: jsonPair.minified
                 ))
@@ -150,10 +144,7 @@ public enum TextTransformer {
                 id: "code_format",
                 title: L10n.pick(
                     zh: "格式化 \(lang.displayName)",
-                    en: "Format \(lang.displayName)",
-                    ja: "\(lang.displayName) を整形",
-                    ko: "\(lang.displayName) 정렬",
-                    es: "Formatear \(lang.displayName)"
+                    en: "Format \(lang.displayName)"
                 ),
                 result: formattedCode
             ))
@@ -161,20 +152,13 @@ public enum TextTransformer {
 
         // 3. Whitespace & Line cleanup (preserves indentation on non-blank lines!)
         if raw.contains(where: \.isNewline) {
-            let noBlankLines = raw
-                .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                .map(String.init)
-                .joined(separator: "\n")
+            let noBlankLines = removeBlankLines(raw)
             if noBlankLines != raw && !noBlankLines.isEmpty {
                 actions.append(TransformAction(
                     id: "trim_blanks",
                     title: L10n.pick(
                         zh: "去除多余空行",
-                        en: "Remove Blank Lines",
-                        ja: "空行を削除",
-                        ko: "빈 줄 제거",
-                        es: "Eliminar líneas vacías"
+                        en: "Remove Blank Lines"
                     ),
                     result: noBlankLines
                 ))
@@ -190,10 +174,7 @@ public enum TextTransformer {
                     id: "single_line",
                     title: L10n.pick(
                         zh: "合并为单行",
-                        en: "Join into Single Line",
-                        ja: "1行に結合",
-                        ko: "한 줄로 합치기",
-                        es: "Unir en una línea"
+                        en: "Join into Single Line"
                     ),
                     result: merged
                 ))
@@ -203,10 +184,7 @@ public enum TextTransformer {
                 id: "trim",
                 title: L10n.pick(
                     zh: "去除首尾空格",
-                    en: "Trim Whitespace",
-                    ja: "前後の空白を削除",
-                    ko: "앞뒤 공백 제거",
-                    es: "Recortar espacios"
+                    en: "Trim Whitespace"
                 ),
                 result: trimmed
             ))
@@ -219,14 +197,14 @@ public enum TextTransformer {
             if upper != trimmed {
                 actions.append(TransformAction(
                     id: "upper",
-                    title: L10n.pick(zh: "转为全大写", en: "UPPERCASE", ja: "大文字に変換", ko: "대문자로 변환", es: "MAYÚSCULAS"),
+                    title: L10n.pick(zh: "转为全大写", en: "UPPERCASE"),
                     result: upper
                 ))
             }
             if lower != trimmed {
                 actions.append(TransformAction(
                     id: "lower",
-                    title: L10n.pick(zh: "转为全小写", en: "lowercase", ja: "小文字に変換", ko: "소문자로 변환", es: "minúsculas"),
+                    title: L10n.pick(zh: "转为全小写", en: "lowercase"),
                     result: lower
                 ))
             }
@@ -239,10 +217,7 @@ public enum TextTransformer {
                             id: "camel",
                             title: L10n.pick(
                                 zh: "转为 camelCase",
-                                en: "Convert to camelCase",
-                                ja: "camelCase に変換",
-                                ko: "camelCase로 변환",
-                                es: "Convertir a camelCase"
+                                en: "Convert to camelCase"
                             ),
                             result: camel
                         ))
@@ -254,10 +229,7 @@ public enum TextTransformer {
                         id: "snake",
                         title: L10n.pick(
                             zh: "转为 snake_case",
-                            en: "Convert to snake_case",
-                            ja: "snake_case に変換",
-                            ko: "snake_case로 변환",
-                            es: "Convertir a snake_case"
+                            en: "Convert to snake_case"
                         ),
                         result: snake
                     ))
@@ -271,7 +243,7 @@ public enum TextTransformer {
            decoded != trimmed {
             actions.append(TransformAction(
                 id: "url_decode",
-                title: L10n.pick(zh: "URL 解码", en: "URL Decode", ja: "URL デコード", ko: "URL 디코딩", es: "Decodificar URL"),
+                title: L10n.pick(zh: "URL 解码", en: "URL Decode"),
                 result: decoded
             ))
         } else if !trimmed.contains(where: \.isNewline), trimmed.count <= 2048,
@@ -279,7 +251,7 @@ public enum TextTransformer {
                   encoded != trimmed {
             actions.append(TransformAction(
                 id: "url_encode",
-                title: L10n.pick(zh: "URL 编码", en: "URL Encode", ja: "URL エンコード", ko: "URL 인코딩", es: "Codificar URL"),
+                title: L10n.pick(zh: "URL 编码", en: "URL Encode"),
                 result: encoded
             ))
         }
@@ -288,14 +260,14 @@ public enum TextTransformer {
         if let decodedB64 = decodeValidUTF8Base64(trimmed) {
             actions.append(TransformAction(
                 id: "b64_decode",
-                title: L10n.pick(zh: "Base64 解码", en: "Base64 Decode", ja: "Base64 デコード", ko: "Base64 디코딩", es: "Decodificar Base64"),
+                title: L10n.pick(zh: "Base64 解码", en: "Base64 Decode"),
                 result: decodedB64
             ))
         } else if trimmed.count <= 8192 {
             let encodedB64 = Data(trimmed.utf8).base64EncodedString()
             actions.append(TransformAction(
                 id: "b64_encode",
-                title: L10n.pick(zh: "Base64 编码", en: "Base64 Encode", ja: "Base64 エンコード", ko: "Base64 인코딩", es: "Codificar Base64"),
+                title: L10n.pick(zh: "Base64 编码", en: "Base64 Encode"),
                 result: encodedB64
             ))
         }
@@ -323,6 +295,15 @@ public enum TextTransformer {
             return nil
         }
         return (pretty, minified)
+    }
+
+    /// Removes empty/whitespace-only lines while preserving exact leading indentation on non-blank lines.
+    public static func removeBlankLines(_ raw: String) -> String {
+        raw
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map(String.init)
+            .joined(separator: "\n")
     }
 
     public static func toCamelCase(_ raw: String) -> String {

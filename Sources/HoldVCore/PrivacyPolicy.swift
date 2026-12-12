@@ -33,18 +33,12 @@ public enum PrivacyPolicy {
         case "com.apple.passwords":
             return L10n.pick(
                 zh: "密码 (Apple Passwords)",
-                en: "Passwords (Apple)",
-                ja: "パスワード (Apple)",
-                ko: "암호 (Apple)",
-                es: "Contraseñas (Apple)"
+                en: "Passwords (Apple)"
             )
         case "com.apple.keychainaccess":
             return L10n.pick(
                 zh: "钥匙串访问",
-                en: "Keychain Access",
-                ja: "キーチェーンアクセス",
-                ko: "키체인 접근",
-                es: "Acceso a Llaveros"
+                en: "Keychain Access"
             )
         default:
             return app.displayName

@@ -15,6 +15,26 @@ public enum SensitiveContentDetector {
         }
     }
 
+    /// Returns a privacy-safe single-line display title matching list row rendering
+    /// (custom alias → masked credential/OTP display → localized image/files title → item title).
+    public static func safeDisplayTitle(for item: ClipboardItem, maskSensitive: Bool) -> String {
+        if let alias = item.customAlias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+            return alias
+        }
+        if maskSensitive && (item.kind == .text || item.kind == .code || item.kind == .richText),
+           let detection = detect(in: item.plainText) {
+            return detection.maskedDisplay
+        }
+        switch item.kind {
+        case .image:
+            return L10n.imageTitle(width: item.imageWidth, height: item.imageHeight)
+        case .file where item.filePaths.count > 1:
+            return L10n.filesTitle(paths: item.filePaths)
+        default:
+            return item.title
+        }
+    }
+
     /// Returns a privacy-safe Undo banner description that never leaks masked credentials or OTP codes.
     public static func safeUndoDescription(for item: ClipboardItem, maskSensitive: Bool) -> String {
         if maskSensitive && (item.kind == .text || item.kind == .code || item.kind == .richText),

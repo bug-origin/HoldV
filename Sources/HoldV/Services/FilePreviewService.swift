@@ -14,11 +14,19 @@ struct FolderChildEntry: Identifiable, Hashable, Sendable {
     let isDirectory: Bool
 }
 
-struct ArchiveEntry: Identifiable, Hashable, Sendable {
+nonisolated struct ArchiveEntry: Identifiable, Hashable, Sendable {
     var id: String { name }
     let name: String
     let isDirectory: Bool
     let uncompressedSize: UInt64
+    let compressedSize: UInt64
+
+    init(name: String, isDirectory: Bool, uncompressedSize: UInt64, compressedSize: UInt64 = 0) {
+        self.name = name
+        self.isDirectory = isDirectory
+        self.uncompressedSize = uncompressedSize
+        self.compressedSize = compressedSize
+    }
 }
 
 struct RichFilePreview {
@@ -32,6 +40,8 @@ struct RichFilePreview {
     let textSnippet: String?
     let fileCodeLanguage: CodeLanguage?
     let fileTextInsight: TextInsight?
+    let officeDocument: OfficeDocumentPreview?
+    let rtfAttributed: NSAttributedString?
     let pageCount: Int?
     let pixelWidth: Int?
     let pixelHeight: Int?
@@ -43,7 +53,22 @@ struct RichFilePreview {
     let archiveEntries: [ArchiveEntry]
     let archiveTotalCount: Int
     let archiveTotalUncompressedBytes: UInt64
+    var archiveListingSkippedTooLarge: Bool = false
     let fileSize: Int64
+
+    /// Best immediately-available extracted plain text for document/code files (zero wait for background indexer).
+    var extractedDocumentText: String? {
+        if let office = officeDocument?.plainText.trimmingCharacters(in: .whitespacesAndNewlines), !office.isEmpty {
+            return office
+        }
+        if let rtf = rtfAttributed?.string.trimmingCharacters(in: .whitespacesAndNewlines), !rtf.isEmpty {
+            return rtf
+        }
+        if let snippet = textSnippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
+            return snippet
+        }
+        return nil
+    }
 }
 
 /// Off-main-thread file I/O, rasterization, and pure-Swift ZIP Central Directory parser
@@ -79,7 +104,10 @@ nonisolated private enum BackgroundFileWorker {
             return nil
         }
         let bounds = page.bounds(for: .mediaBox)
-        let aspect = bounds.width / max(bounds.height, 1)
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+        let aspect = min(max(bounds.width / max(bounds.height, 1), 0.05), 20.0)
         let width: Int
         let height: Int
         if aspect >= 1 {
@@ -198,6 +226,51 @@ nonisolated private enum BackgroundFileWorker {
         return FolderScanResult(entries: entries, totalCount: sorted.count)
     }
 
+    @concurrent
+    static func parseOfficeDocument(url: URL) async -> OfficeDocumentPreview? {
+        OfficeDocumentParser.parse(url: url)
+    }
+
+    @concurrent
+    static func loadRichDocumentData(url: URL, fileExtension ext: String) async -> Data? {
+        guard ext == "rtf" || ext == "doc" else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int64,
+              size > 0, size <= BackgroundTaskPolicy.maxRichDocumentPreviewBytes else {
+            return nil
+        }
+        return try? Data(contentsOf: url)
+    }
+
+    /// Bounded directory size check so gigantic `.rtfd` bundles packed with uncompressed images never OOM MainActor.
+    @concurrent
+    static func isRTFDPackageWithinLimit(url: URL, maxBytes: Int64 = BackgroundTaskPolicy.maxRTFDPreviewBytes) async -> Bool {
+        isRTFDPackageWithinLimitSync(url: url, maxBytes: maxBytes)
+    }
+
+    private static func isRTFDPackageWithinLimitSync(url: URL, maxBytes: Int64) -> Bool {
+        guard let en = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return false
+        }
+        var total: Int64 = 0
+        var visited = 0
+        for case let item as URL in en {
+            visited += 1
+            if visited > 500 { return false }
+            if let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
+               vals.isDirectory != true,
+               let sz = vals.fileSize, sz > 0 {
+                total += Int64(sz)
+                if total > maxBytes { return false }
+            }
+        }
+        return total > 0 && total <= maxBytes
+    }
+
     /// Zero-subprocess, O(entries) ZIP Central Directory parser (reads only the tail of the file).
     @concurrent
     static func inspectZipArchive(url: URL, maxEntries: Int) async -> ArchiveScanResult? {
@@ -258,6 +331,7 @@ nonisolated private enum BackgroundFileWorker {
                 break
             }
 
+            let compressedSize = UInt64(readUInt32LE(cdData, at: cursor + 20))
             let uncompressedSize = UInt64(readUInt32LE(cdData, at: cursor + 24))
             let nameLen = Int(readUInt16LE(cdData, at: cursor + 28))
             let extraLen = Int(readUInt16LE(cdData, at: cursor + 30))
@@ -280,7 +354,8 @@ nonisolated private enum BackgroundFileWorker {
                     entries.append(ArchiveEntry(
                         name: display,
                         isDirectory: isDir,
-                        uncompressedSize: uncompressedSize
+                        uncompressedSize: uncompressedSize,
+                        compressedSize: compressedSize
                     ))
                 }
             }
@@ -313,12 +388,46 @@ nonisolated private enum BackgroundFileWorker {
 final class FilePreviewService {
     static let shared = FilePreviewService()
 
+    private nonisolated final class PreParsedOfficeBox: @unchecked Sendable {
+        let doc: OfficeDocumentPreview
+        init(_ doc: OfficeDocumentPreview) { self.doc = doc }
+    }
+
+    private nonisolated final class PreScannedArchiveBox: @unchecked Sendable {
+        let scan: ArchiveInspectorService.ScanResult
+        init(_ scan: ArchiveInspectorService.ScanResult) { self.scan = scan }
+    }
+
     private let listThumbCache = NSCache<NSString, NSImage>()
     private var richPreviewCache: [String: RichFilePreview] = [:]
     private var negativeListThumbPaths: Set<String> = []
+    /// Zero-bitmap copy-time pre-parsed caches (thread-safe `NSCache`, <0.2 MB total).
+    private nonisolated(unsafe) let preParsedOfficeCache = NSCache<NSString, PreParsedOfficeBox>()
+    private nonisolated(unsafe) let preScannedArchiveCache = NSCache<NSString, PreScannedArchiveBox>()
 
     private init() {
         listThumbCache.countLimit = 260
+        preParsedOfficeCache.countLimit = 24
+        preScannedArchiveCache.countLimit = 28
+    }
+
+    nonisolated func seedPreParsedOffice(_ doc: OfficeDocumentPreview, forPath path: String) {
+        preParsedOfficeCache.setObject(PreParsedOfficeBox(doc), forKey: path as NSString)
+    }
+
+    nonisolated func seedPreScannedArchive(_ scan: ArchiveInspectorService.ScanResult, forPath path: String) {
+        preScannedArchiveCache.setObject(PreScannedArchiveBox(scan), forKey: path as NSString)
+    }
+
+    nonisolated static func inspectZipArchiveFast(url: URL, maxEntries: Int = 220) async -> ArchiveInspectorService.ScanResult? {
+        guard let scan = await BackgroundFileWorker.inspectZipArchive(url: url, maxEntries: maxEntries) else {
+            return nil
+        }
+        return ArchiveInspectorService.ScanResult(
+            entries: scan.entries,
+            totalCount: scan.totalCount,
+            totalUncompressedBytes: scan.totalUncompressedBytes
+        )
     }
 
     func cachedListThumbnail(forPath path: String) -> NSImage? {
@@ -404,13 +513,15 @@ final class FilePreviewService {
                 path: path,
                 exists: false,
                 category: .generic,
-                detailedBadge: L10n.pick(zh: "文件已移动", en: "File Moved", ja: "ファイル移動済み", ko: "파일 이동됨", es: "Archivo movido"),
+                detailedBadge: L10n.pick(zh: "文件已移动", en: "File Moved"),
                 thumbnail: nil,
                 isAnimatedImage: false,
                 isPlayableVideo: false,
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -445,10 +556,7 @@ final class FilePreviewService {
                 detailedBadge: resolvedInfo.isAnimated
                     ? L10n.pick(
                         zh: "动图 \(ext.uppercased())",
-                        en: "Animated \(ext.uppercased())",
-                        ja: "アニメーション \(ext.uppercased())",
-                        ko: "움직이는 \(ext.uppercased())",
-                        es: "Animado \(ext.uppercased())"
+                        en: "Animated \(ext.uppercased())"
                     )
                     : detailedBadge,
                 thumbnail: img,
@@ -457,6 +565,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: resolvedInfo.width,
                 pixelHeight: resolvedInfo.height,
@@ -490,6 +600,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: pdfResult?.pageCount,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -523,6 +635,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: videoMeta.width,
                 pixelHeight: videoMeta.height,
@@ -556,6 +670,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -589,6 +705,8 @@ final class FilePreviewService {
                 textSnippet: snippet,
                 fileCodeLanguage: fileLang,
                 fileTextInsight: insight,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -616,6 +734,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -631,11 +751,50 @@ final class FilePreviewService {
             )
 
         case .archive:
-            let zipExts: Set<String> = ["zip", "jar", "ipa", "apk", "whl"]
-            let zipScan = zipExts.contains(ext)
-                ? await BackgroundFileWorker.inspectZipArchive(url: url, maxEntries: 14)
-                : nil
-            let qlThumb = (zipScan == nil)
+            var scanEntries: [ArchiveEntry] = []
+            var scanTotalCount = 0
+            var scanTotalUncompressed: UInt64 = 0
+            var skippedTooLarge = false
+
+            if let preScanned = preScannedArchiveCache.object(forKey: path as NSString)?.scan {
+                scanEntries = preScanned.entries
+                scanTotalCount = preScanned.totalCount
+                scanTotalUncompressed = preScanned.totalUncompressedBytes
+            } else {
+                let archiveFormat = ArchiveFormatKind.detect(path: path)
+                if archiveFormat == .zipLike {
+                    if let zipScan = await BackgroundFileWorker.inspectZipArchive(url: url, maxEntries: 220) {
+                        scanEntries = zipScan.entries
+                        scanTotalCount = zipScan.totalCount
+                        scanTotalUncompressed = zipScan.totalUncompressedBytes
+                    } else if size > 250 * 1024 * 1024 {
+                        // Large ZIP64 fallback: skip streaming bsdtar -tvf stall, offer direct background extraction!
+                        skippedTooLarge = true
+                    } else if let fallbackScan = await ArchiveInspectorService.inspectNonZipArchive(
+                        url: url,
+                        format: .zipLike,
+                        maxEntries: 220
+                    ) {
+                        scanEntries = fallbackScan.entries
+                        scanTotalCount = fallbackScan.totalCount
+                        scanTotalUncompressed = fallbackScan.totalUncompressedBytes
+                    }
+                } else if let archiveFormat {
+                    if BackgroundTaskPolicy.isTooLargeForLiveListing(format: archiveFormat, fileSizeBytes: size) {
+                        skippedTooLarge = true
+                    } else if let multiScan = await ArchiveInspectorService.inspectNonZipArchive(
+                        url: url,
+                        format: archiveFormat,
+                        maxEntries: 220
+                    ) {
+                        scanEntries = multiScan.entries
+                        scanTotalCount = multiScan.totalCount
+                        scanTotalUncompressed = multiScan.totalUncompressedBytes
+                    }
+                }
+            }
+
+            let qlThumb = (scanEntries.isEmpty && !skippedTooLarge)
                 ? await generateQuickLookThumbnail(path: path, size: CGSize(width: 600, height: 420))
                 : nil
             preview = RichFilePreview(
@@ -649,6 +808,8 @@ final class FilePreviewService {
                 textSnippet: nil,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: nil,
+                rtfAttributed: nil,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -657,20 +818,72 @@ final class FilePreviewService {
                 audioArtist: nil,
                 folderEntries: [],
                 folderTotalCount: 0,
-                archiveEntries: zipScan?.entries ?? [],
-                archiveTotalCount: zipScan?.totalCount ?? 0,
-                archiveTotalUncompressedBytes: zipScan?.totalUncompressedBytes ?? 0,
+                archiveEntries: scanEntries,
+                archiveTotalCount: scanTotalCount,
+                archiveTotalUncompressedBytes: scanTotalUncompressed,
+                archiveListingSkippedTooLarge: skippedTooLarge,
                 fileSize: size
             )
 
         case .document, .generic:
-            let qlThumb = await generateQuickLookThumbnail(path: path, size: CGSize(width: 660, height: 480))
-            let fallbackText: String?
-            if qlThumb == nil && category == .generic && size > 0 && size <= 512_000 {
-                fallbackText = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 4096)
+            var officeDoc: OfficeDocumentPreview? = nil
+            var rtfAttr: NSAttributedString? = nil
+            var qlThumb: NSImage? = nil
+            var fallbackText: String? = nil
+
+            if category == .document && ["docx", "xlsx", "pptx"].contains(ext) {
+                // Live interactive macOS System Preview (QLPreviewView) renders directly from the file URL;
+                // only grab a quick lightweight poster frame (0.9s cap) so huge decks like 85MB PPTX never stall!
+                async let quickPoster = generateQuickLookThumbnail(
+                    path: path,
+                    size: CGSize(width: 560, height: 420),
+                    timeoutSeconds: 0.9
+                )
+                if let cachedOffice = preParsedOfficeCache.object(forKey: path as NSString)?.doc {
+                    officeDoc = cachedOffice
+                    qlThumb = await quickPoster
+                } else {
+                    async let parsedOffice = BackgroundFileWorker.parseOfficeDocument(url: url)
+                    qlThumb = await quickPoster
+                    officeDoc = await parsedOffice
+                }
+            } else if category == .document && ["rtf", "rtfd", "doc"].contains(ext) {
+                async let quickPoster = generateQuickLookThumbnail(
+                    path: path,
+                    size: CGSize(width: 560, height: 420),
+                    timeoutSeconds: 0.9
+                )
+                if ext == "rtfd" {
+                    if await BackgroundFileWorker.isRTFDPackageWithinLimit(url: url) {
+                        rtfAttr = try? NSAttributedString(
+                            url: url,
+                            options: [.documentType: NSAttributedString.DocumentType.rtfd],
+                            documentAttributes: nil
+                        )
+                    }
+                } else if let data = await BackgroundFileWorker.loadRichDocumentData(url: url, fileExtension: ext) {
+                    if ext == "rtf" {
+                        rtfAttr = NSAttributedString(rtf: data, documentAttributes: nil)
+                    } else if ext == "doc" {
+                        rtfAttr = try? NSAttributedString(
+                            data: data,
+                            options: [.documentType: NSAttributedString.DocumentType.docFormat],
+                            documentAttributes: nil
+                        )
+                    }
+                }
+                qlThumb = await quickPoster
             } else {
-                fallbackText = nil
+                let targetSize = (category == .document)
+                    ? CGSize(width: 560, height: 420)
+                    : CGSize(width: 660, height: 480)
+                let timeout = (category == .document) ? 0.9 : 2.5
+                qlThumb = await generateQuickLookThumbnail(path: path, size: targetSize, timeoutSeconds: timeout)
+                if qlThumb == nil && category == .generic && size > 0 && size <= 512_000 {
+                    fallbackText = await BackgroundFileWorker.readSafeTextSnippet(url: url, maxBytes: 4096)
+                }
             }
+
             preview = RichFilePreview(
                 path: path,
                 exists: true,
@@ -682,6 +895,8 @@ final class FilePreviewService {
                 textSnippet: fallbackText,
                 fileCodeLanguage: nil,
                 fileTextInsight: nil,
+                officeDocument: officeDoc,
+                rtfAttributed: rtfAttr,
                 pageCount: nil,
                 pixelWidth: nil,
                 pixelHeight: nil,
@@ -706,7 +921,7 @@ final class FilePreviewService {
 
     // MARK: - Native System Thumbnail & Media Extractors
 
-    private func generateQuickLookThumbnail(path: String, size: CGSize) async -> NSImage? {
+    private func generateQuickLookThumbnail(path: String, size: CGSize, timeoutSeconds: Double = 2.5) async -> NSImage? {
         let url = URL(fileURLWithPath: path)
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
         let request = QLThumbnailGenerator.Request(
@@ -716,8 +931,29 @@ final class FilePreviewService {
             representationTypes: .thumbnail
         )
         return await withCheckedContinuation { continuation in
+            var resumed = false
+            var timeoutTask: Task<Void, Never>?
+
+            let finish: @MainActor (NSImage?) -> Void = { img in
+                guard !resumed else { return }
+                resumed = true
+                timeoutTask?.cancel()
+                timeoutTask = nil
+                continuation.resume(returning: img)
+            }
+
             QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
-                continuation.resume(returning: rep?.nsImage)
+                let image = rep?.nsImage
+                Task { @MainActor in
+                    finish(image)
+                }
+            }
+
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                guard !Task.isCancelled, !resumed else { return }
+                QLThumbnailGenerator.shared.cancel(request)
+                finish(nil)
             }
         }
     }

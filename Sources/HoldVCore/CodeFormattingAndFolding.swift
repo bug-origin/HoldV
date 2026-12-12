@@ -623,9 +623,15 @@ public enum CodeFormatter {
     // MARK: - Indentation-Significant Languages (Python, YAML, TOML)
 
     private static func normalizeIndentation(_ source: String, tabWidth: Int) -> String? {
+        let tabSpaces = String(repeating: " ", count: tabWidth)
         let rawLines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line -> String in
-            let expanded = String(line).replacingOccurrences(of: "\t", with: String(repeating: " ", count: tabWidth))
-            return expanded.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+            var s = line.contains("\t")
+                ? String(line).replacingOccurrences(of: "\t", with: tabSpaces)
+                : String(line)
+            while let last = s.last, last.isWhitespace {
+                s.removeLast()
+            }
+            return s
         }
         let nonEmptyIndents = rawLines.compactMap { line -> Int? in
             guard !line.isEmpty else { return nil }
@@ -914,9 +920,30 @@ public enum CodeFoldAnalyzer {
     private static let maxAnalyzedLines = 600
 
     public static func analyzeRegions(in source: String, language: CodeLanguage) -> [CodeFoldRegion] {
-        let allLines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        guard allLines.count >= 3 else { return [] }
-        let lines = allLines.count > maxAnalyzedLines ? Array(allLines.prefix(maxAnalyzedLines)) : allLines
+        // Bounded prefix line extraction: stops after `maxAnalyzedLines` instead of splitting 100k-line files.
+        var lines: [String] = []
+        lines.reserveCapacity(min(256, maxAnalyzedLines))
+        var idx = source.startIndex
+        let end = source.endIndex
+        while idx < end && lines.count < maxAnalyzedLines {
+            var lineEnd = idx
+            while lineEnd < end && !source[lineEnd].isNewline {
+                lineEnd = source.index(after: lineEnd)
+            }
+            lines.append(String(source[idx..<lineEnd]))
+            if lineEnd < end {
+                if source[lineEnd] == "\r" {
+                    lineEnd = source.index(after: lineEnd)
+                    if lineEnd < end && source[lineEnd] == "\n" {
+                        lineEnd = source.index(after: lineEnd)
+                    }
+                } else {
+                    lineEnd = source.index(after: lineEnd)
+                }
+            }
+            idx = lineEnd
+        }
+        guard lines.count >= 3 else { return [] }
 
         switch language {
         case .html, .xml:
@@ -1231,11 +1258,35 @@ public enum Base64Inspector {
     private static let maxSVGChars = 512_000
 
     public static func detectInlineImage(in raw: String) -> DetectedInlineImage? {
+        // O(1) leading-whitespace UTF-8 pre-check before copying or lowercasing multi-MB strings!
+        let utf8 = raw.utf8
+        var start = utf8.startIndex
+        while start < utf8.endIndex {
+            let b = utf8[start]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                start = utf8.index(after: start)
+            } else {
+                break
+            }
+        }
+        guard start < utf8.endIndex else { return nil }
+        let firstByte = utf8[start]
+        // Quick byte rejection: Data-URI starts with d/D, SVG with <, raw Base64 image prefixes start with i, /, _, R, U, A, S, T, P
+        let plausibleStart: Bool = switch firstByte {
+        case 0x64, 0x44, // d / D ("data:image/")
+             0x3C,       // '<' ("<svg" / "<?xml")
+             0x69, 0x2F, 0x5F, 0x52, 0x55, 0x41, 0x53, 0x54, 0x50: // i, /, _, R, U, A, S, T, P
+            true
+        default:
+            false
+        }
+        guard plausibleStart else { return nil }
+
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         // 1. Data-URI image (data:image/<fmt>;base64,... or data:image/svg+xml;utf8,...)
-        if trimmed.lowercased().hasPrefix("data:image/") {
+        if trimmed.prefix(16).lowercased().hasPrefix("data:image/") {
             return parseDataURIImage(trimmed)
         }
 
@@ -1243,7 +1294,7 @@ public enum Base64Inspector {
         if trimmed.count <= maxSVGChars {
             let lowerPrefix = trimmed.prefix(128).lowercased()
             if (lowerPrefix.hasPrefix("<svg") || (lowerPrefix.hasPrefix("<?xml") && lowerPrefix.contains("<svg")))
-                && trimmed.lowercased().contains("</svg>"),
+                && trimmed.range(of: "</svg>", options: [.caseInsensitive, .backwards]) != nil,
                let svgData = trimmed.data(using: .utf8) {
                 return DetectedInlineImage(
                     kind: .inlineSVG,

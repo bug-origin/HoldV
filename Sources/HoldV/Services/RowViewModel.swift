@@ -33,19 +33,20 @@ struct RowViewModel: Identifiable, Equatable {
         var singleFilePath: String?
         var fileCat: FilePreviewCategory?
         if item.kind == .file, item.filePaths.count == 1, let first = item.filePaths.first {
-            if FileManager.default.fileExists(atPath: first) {
+            let info = QuickAnalysisCache.shared.fileInfo(forPath: first)
+            if info.exists {
                 singleFilePath = first
-                fileCat = FilePreviewCategory.classify(path: first)
+                fileCat = info.category
             }
         }
 
         let colorDesc = item.kind == .color ? ContentClassifier.parseColor(item.plainText) : nil
         let isDataURI = (item.kind == .text || item.kind == .code || item.kind == .link)
-            && item.plainText.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("data:image/")
+            && item.hasDataURIImagePrefix
         let isSVG = item.isInlineSVG
 
-        let sensitiveDetection: SensitiveContentDetector.Detection? = if maskSensitive && (item.kind == .text || item.kind == .code || item.kind == .richText) {
-            SensitiveContentDetector.detect(in: item.plainText)
+        let sensitiveDetection: SensitiveContentDetector.Detection? = if maskSensitive {
+            QuickAnalysisCache.shared.sensitiveDetection(for: item)
         } else {
             nil
         }
@@ -76,44 +77,29 @@ struct RowViewModel: Identifiable, Equatable {
                 if item.kind == .image || fileCat == .image {
                     return L10n.pick(
                         zh: "图中文字：\(snippet)",
-                        en: "Image text: \(snippet)",
-                        ja: "画像内テキスト：\(snippet)",
-                        ko: "이미지 텍스트: \(snippet)",
-                        es: "Texto en imagen: \(snippet)"
+                        en: "Image text: \(snippet)"
                     )
                 } else if fileCat == .video {
                     return L10n.pick(
                         zh: "视频画面文字：\(snippet)",
-                        en: "Video text: \(snippet)",
-                        ja: "動画内テキスト：\(snippet)",
-                        ko: "비디오 텍스트: \(snippet)",
-                        es: "Texto en video: \(snippet)"
+                        en: "Video text: \(snippet)"
                     )
                 } else {
                     return L10n.pick(
                         zh: "文件内容：\(snippet)",
-                        en: "File content: \(snippet)",
-                        ja: "ファイル内容：\(snippet)",
-                        ko: "파일 내용: \(snippet)",
-                        es: "Contenido: \(snippet)"
+                        en: "File content: \(snippet)"
                     )
                 }
             case .visualTag(let tags):
                 if fileCat == .video {
                     return L10n.pick(
                         zh: "视频画面：\(tags) · \(time)",
-                        en: "Video scene: \(tags) · \(time)",
-                        ja: "動画シーン：\(tags) · \(time)",
-                        ko: "비디오 장면: \(tags) · \(time)",
-                        es: "Escena de video: \(tags) · \(time)"
+                        en: "Video scene: \(tags) · \(time)"
                     )
                 }
                 return L10n.pick(
                     zh: "画面：\(tags) · \(time)",
-                    en: "Scene: \(tags) · \(time)",
-                    ja: "シーン：\(tags) · \(time)",
-                    ko: "장면: \(tags) · \(time)",
-                    es: "Escena: \(tags) · \(time)"
+                    en: "Scene: \(tags) · \(time)"
                 )
             case .standard:
                 break
@@ -126,7 +112,7 @@ struct RowViewModel: Identifiable, Equatable {
             }
 
             if let sensitiveDetection {
-                let maskedTag = L10n.pick(zh: "已脱敏", en: "Masked", ja: "マスク済み", ko: "가려짐", es: "Oculto")
+                let maskedTag = L10n.pick(zh: "已脱敏", en: "Masked")
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(sensitiveDetection.label) · \(maskedTag) · \(app) · \(time)"
                 }
@@ -136,10 +122,9 @@ struct RowViewModel: Identifiable, Equatable {
             switch item.kind {
             case .image:
                 let size = ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)
-                if let app = item.sourceAppName, !app.isEmpty {
-                    return "\(app) · \(size) · \(time)"
-                }
-                return "\(size) · \(time)"
+                let capTag = item.primaryPreDetectedTag?.displayBadge
+                let parts = [capTag, item.sourceAppName.flatMap { $0.isEmpty ? nil : $0 }, size, time].compactMap { $0 }
+                return parts.joined(separator: " · ")
 
             case .color:
                 if let colorDesc {
@@ -165,11 +150,11 @@ struct RowViewModel: Identifiable, Equatable {
                         return "\(FilePreviewCategory.folder.displayBadge) · \(time)"
                     }
                     let detailed = FilePreviewCategory.detailedBadge(forPath: existingPath, category: fileCat)
-                    if item.byteSize > 0 {
-                        let sizeStr = ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)
-                        return "\(detailed) · \(sizeStr) · \(time)"
-                    }
-                    return "\(detailed) · \(time)"
+                    let capTag = (fileCat == .image) ? item.primaryPreDetectedTag?.displayBadge : nil
+                    let sizeStr = item.byteSize > 0
+                        ? ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)
+                        : nil
+                    return [detailed, capTag, sizeStr, time].compactMap { $0 }.joined(separator: " · ")
                 }
                 if let first = item.filePaths.first {
                     let folder = URL(fileURLWithPath: first).deletingLastPathComponent().lastPathComponent
@@ -184,14 +169,14 @@ struct RowViewModel: Identifiable, Equatable {
                 return "\(ContentKind.richText.displayName) · \(time)"
 
             case .code:
-                let badge = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .code).badge ?? ContentKind.code.displayName
+                let badge = QuickAnalysisCache.shared.quickBadge(for: item) ?? ContentKind.code.displayName
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(badge) · \(app) · \(time)"
                 }
                 return "\(badge) · \(time)"
 
             case .text:
-                let semantic = TextSemanticAnalyzer.quickBadgeAndTokens(forText: item.plainText, kind: .text).badge
+                let semantic = QuickAnalysisCache.shared.quickBadge(for: item)
                 if let semantic {
                     if let app = item.sourceAppName, !app.isEmpty {
                         return "\(semantic) · \(app) · \(time)"
@@ -201,7 +186,7 @@ struct RowViewModel: Identifiable, Equatable {
                 if let app = item.sourceAppName, !app.isEmpty {
                     return "\(app) · \(time)"
                 }
-                return "\(L10n.charCount(item.plainText.count)) · \(time)"
+                return "\(L10n.charCount(item.charCount)) · \(time)"
             }
         }()
 

@@ -6,6 +6,7 @@ public enum LiveSmartChipKind: String, Equatable, Hashable, Sendable {
     case unit
     case timezone
     case currency
+    case cron
 }
 
 /// One ready-to-paste instant local computation result (zero network, deterministic, sub-millisecond).
@@ -55,13 +56,44 @@ public enum LiveSmartChipEngine {
             return []
         }
 
-        // Skip URLs, emails, and obvious code/JSON blocks
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+        // Skip URLs, emails, obvious code/JSON blocks, and pure-word strings with zero digits (except `@daily` cron)
+        let firstByte = trimmed.utf8.first
+        if firstByte == 0x7B || firstByte == 0x5B { // '{' or '['
+            return []
+        }
+        var hasDigit = false
+        for b in trimmed.utf8 where b >= 0x30 && b <= 0x39 {
+            hasDigit = true
+            break
+        }
+        if !hasDigit && firstByte != 0x40 { // '@' for @daily/@weekly cron aliases
+            return []
+        }
+        let lowerHead = trimmed.prefix(8).lowercased()
+        if lowerHead.hasPrefix("http://") || lowerHead.hasPrefix("https://") {
             return []
         }
 
         var chips: [LiveSmartChip] = []
+
+        // 0. 5-Field Cron Expression ("0 9 * * 1-5", "*/15 * * * *", "@daily")
+        if let cron = CronExpressionEngine.parse(trimmed, now: now, timeZone: localTimeZone) {
+            let runs = cron.formattedNextRuns(timeZone: localTimeZone)
+            let runsBlock = runs.joined(separator: "\n")
+            let pasteSummary = "\(cron.humanDescription)\n\(runsBlock)"
+            chips.append(LiveSmartChip(
+                id: "cron:\(cron.expression)",
+                kind: .cron,
+                displayText: cron.humanDescription,
+                pasteValue: pasteSummary,
+                detailHint: L10n.pick(
+                    zh: "未来 5 次执行：\n\(runsBlock)",
+                    en: "Next 5 runs:\n\(runsBlock)"
+                ),
+                symbolName: "clock.arrow.2.circlepath"
+            ))
+            return chips
+        }
 
         // 1. Live Math Expression (takes priority for expressions like "$49.99 * 3" or "2890 * 0.85")
         if let mathChip = evaluateMathExpression(trimmed) {
@@ -155,10 +187,7 @@ public enum LiveSmartChipEngine {
             pasteValue: pasteWithCurrency,
             detailHint: L10n.pick(
                 zh: "点击直接粘贴计算结果",
-                en: "Click to paste calculated result",
-                ja: "クリックで計算結果をペースト",
-                ko: "클릭하여 계산 결과 붙여넣기",
-                es: "Haz clic para pegar el resultado"
+                en: "Click to paste calculated result"
             ),
             symbolName: "equal.circle.fill"
         )
@@ -170,8 +199,12 @@ public enum LiveSmartChipEngine {
     private static let zhPercentOfRegex = try! NSRegularExpression(
         pattern: #"^([$¥￥€£]?)(\d[\d,]*(?:\.\d+)?)\s*的\s*(\d+(?:\.\d+)?)\s*%$"#
     )
+    private static let thousandsCommaRegex = try! NSRegularExpression(
+        pattern: #"(?<=\d),(?=\d{3}(?!\d))"#
+    )
 
     private static func evaluatePercentOfPhrase(_ input: String) -> LiveSmartChip? {
+        guard input.utf8.contains(0x25) else { return nil } // '%'
         let nsRange = NSRange(input.startIndex..<input.endIndex, in: input)
         if let m = percentOfRegex.firstMatch(in: input, range: nsRange),
            let r1 = Range(m.range(at: 1), in: input),
@@ -225,9 +258,9 @@ public enum LiveSmartChipEngine {
             .replacingOccurrences(of: "）", with: ")")
             .replacingOccurrences(of: "**", with: "^")
         // Strip thousands commas inside digits (e.g. "2,890 * 0.85" -> "2890 * 0.85")
-        if let commaRegex = try? NSRegularExpression(pattern: #"(?<=\d),(?=\d{3}(?!\d))"#) {
+        if s.utf8.contains(0x2C) {
             let r = NSRange(s.startIndex..<s.endIndex, in: s)
-            s = commaRegex.stringByReplacingMatches(in: s, range: r, withTemplate: "")
+            s = thousandsCommaRegex.stringByReplacingMatches(in: s, range: r, withTemplate: "")
         }
         return s.trimmingCharacters(in: .whitespaces)
     }
@@ -607,6 +640,10 @@ public enum LiveSmartChipEngine {
         now: Date,
         localTimeZone: TimeZone
     ) -> LiveSmartChip? {
+        // Every timezone abbreviation contains ASCII letters; bail out in O(n) for pure numbers/math
+        guard input.utf8.contains(where: { ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) }) else {
+            return nil
+        }
         let nsRange = NSRange(input.startIndex..<input.endIndex, in: input)
         guard let m = tzTimeRegex.firstMatch(in: input, range: nsRange),
               let hourRange = Range(m.range(at: 2), in: input),
@@ -685,9 +722,9 @@ public enum LiveSmartChipEngine {
         let tzName = friendlyLocalZoneLabel(localTimeZone)
         let dayTag: String? = switch dayDiff {
         case 0: nil
-        case 1: L10n.pick(zh: "次日", en: "Tomorrow", ja: "翌日", ko: "다음 날", es: "mañana")
-        case 2: L10n.pick(zh: "后天", en: "+2d", ja: "明後日", ko: "모레", es: "+2d")
-        case -1: L10n.pick(zh: "昨日", en: "Yesterday", ja: "前日", ko: "전날", es: "ayer")
+        case 1: L10n.pick(zh: "次日", en: "Tomorrow")
+        case 2: L10n.pick(zh: "后天", en: "+2d")
+        case -1: L10n.pick(zh: "昨日", en: "Yesterday")
         default: dayDiff > 0 ? "+\(dayDiff)d" : "\(dayDiff)d"
         }
 
@@ -705,21 +742,21 @@ public enum LiveSmartChipEngine {
     private static func friendlyLocalZoneLabel(_ tz: TimeZone) -> String {
         let id = tz.identifier
         if id == "Asia/Shanghai" || id == "Asia/Chongqing" || id == "Asia/Harbin" || id == "Asia/Urumqi" {
-            return L10n.pick(zh: "北京时间", en: "Beijing", ja: "北京時間", ko: "베이징", es: "Pekín")
+            return L10n.pick(zh: "北京时间", en: "Beijing")
         }
         if id == "Asia/Tokyo" {
-            return L10n.pick(zh: "东京时间", en: "Tokyo", ja: "日本時間", ko: "도쿄", es: "Tokio")
+            return L10n.pick(zh: "东京时间", en: "Tokyo")
         }
         if id == "Asia/Seoul" {
-            return L10n.pick(zh: "首尔时间", en: "Seoul", ja: "韓国時間", ko: "한국 시간", es: "Seúl")
+            return L10n.pick(zh: "首尔时间", en: "Seoul")
         }
         if id == "Asia/Hong_Kong" {
-            return L10n.pick(zh: "香港时间", en: "HKT", ja: "香港時間", ko: "홍콩", es: "HKT")
+            return L10n.pick(zh: "香港时间", en: "HKT")
         }
         if id == "Asia/Taipei" {
-            return L10n.pick(zh: "台北时间", en: "Taipei", ja: "台北時間", ko: "타이베이", es: "Taipéi")
+            return L10n.pick(zh: "台北时间", en: "Taipei")
         }
-        return L10n.pick(zh: "本地", en: "Local", ja: "現地", ko: "현지", es: "Local")
+        return L10n.pick(zh: "本地", en: "Local")
     }
 
     // MARK: - 4. Offline Currency Reference Conversion
@@ -774,9 +811,6 @@ public enum LiveSmartChipEngine {
         // Choose natural home currency based on active app/system language
         let preferredHome: String = switch L10n.resolved {
         case .zhHans: "CNY"
-        case .ja: "JPY"
-        case .ko: "KRW"
-        case .es: "EUR"
         case .en: "USD"
         }
 
@@ -800,11 +834,8 @@ public enum LiveSmartChipEngine {
             displayText: display,
             pasteValue: cleanPaste,
             detailHint: L10n.pick(
-                zh: "离线参考汇率（\(sourceCode) → \(targetCode)）· 点击粘贴",
-                en: "Offline reference rate (\(sourceCode) → \(targetCode)) · Click to paste",
-                ja: "オフライン参考レート（\(sourceCode) → \(targetCode)）",
-                ko: "오프라인 참고 환율 (\(sourceCode) → \(targetCode))",
-                es: "Tasa de referencia offline (\(sourceCode) → \(targetCode))"
+                zh: "参考汇率（\(sourceCode) → \(targetCode)）· 点击粘贴",
+                en: "Reference rate (\(sourceCode) → \(targetCode)) · Click to paste"
             ),
             symbolName: "arrow.left.arrow.right.circle.fill"
         )
@@ -824,8 +855,7 @@ public enum LiveSmartChipEngine {
         case "RMB", "CNY", "人民币", "元": "CNY"
         case "JPY", "日元": "JPY"
         case "¥", "￥":
-            // Disambiguate ¥ cleanly by active locale (ja -> JPY, others -> CNY)
-            L10n.resolved == .ja ? "JPY" : "CNY"
+            "CNY"
         default: nil
         }
     }

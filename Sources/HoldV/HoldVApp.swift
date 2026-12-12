@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var commandVInterceptor: CommandVInterceptor?
     private var panelController: FloatingPanelController?
     private var notchIslandController: NotchIslandController?
+    private var floatingActivityHUD: FloatingActivityHUDController?
     private var menuBarController: MenuBarController?
     private var settingsController: SettingsWindowController?
     private var updateWindowController: UpdateWindowController?
@@ -54,8 +55,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.notchIslandController = notchIsland
 
+            let activityHUD = FloatingActivityHUDController(appState: state)
+            activityHUD.onRequestOpenMainPanel = { [weak panel] in
+                panel?.toggle(anchoredTo: nil)
+            }
+            self.floatingActivityHUD = activityHUD
+
             panel.onWillShow = { [weak notchIsland] in
                 notchIsland?.collapseImmediatelyIfOpen()
+            }
+            panel.onDidDismiss = { [weak notchIsland] in
+                notchIsland?.restoreRestingPhaseIfNeeded()
             }
 
             let settings = SettingsWindowController(appState: state)
@@ -73,13 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     panel?.toggle(anchoredTo: rect)
                 },
-                onShowQuickGuide: { [weak self] in
-                    self?.presentQuickGuide(isRevisit: true)
-                },
                 onCheckForUpdates: { [weak state] in
                     state?.openUpdateChecker()
                 },
-                onOpenSettings: { [weak settings] in settings?.show() }
+                onOpenSettings: { [weak settings] in settings?.show(section: nil) }
             )
             self.menuBarController = menuBar
 
@@ -92,9 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let cmdV = CommandVInterceptor(
                 preferencesProvider: { [weak state] in state?.preferences ?? AppPreferences() },
                 panelContextProvider: { [weak panel] in panel?.commandVContext ?? .closed },
+                onCopyKeystrokeObserved: { [weak pasteMonitor] in pasteMonitor?.nudgeFastCheck() },
                 onTriggerOpenPopup: { [weak panel] in panel?.handleCommandVOpenPopup() },
                 onCycleNextItem: { [weak panel] in panel?.handleCommandVCycleNext() }
             )
+            panel.onCommandVContextChanged = { [weak cmdV] ctx in
+                cmdV?.updatePanelContext(ctx)
+            }
             self.commandVInterceptor = cmdV
 
             // Wire callbacks
@@ -118,11 +129,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.onItemCaptured = { [weak notchIsland] item in
                 notchIsland?.showInhaleConfirmation(for: item)
             }
-            state.onNotchIslandPreferenceChanged = { [weak notchIsland] enabled in
-                notchIsland?.setEnabled(enabled && AccessibilityService.isTrusted)
+            state.onNotchIslandPreferenceChanged = { [weak notchIsland, weak activityHUD] enabled in
+                let allowed = enabled && AccessibilityService.isTrusted
+                notchIsland?.setEnabled(allowed)
+                activityHUD?.syncVisibility()
             }
+            state.backgroundTasks.onTasksChanged = { [weak notchIsland, weak activityHUD, weak menuBar] in
+                notchIsland?.updateBackgroundTasks()
+                activityHUD?.syncVisibility()
+                menuBar?.updateIcon(pulsing: false)
+            }
+            HoldVAppIconRenderer.syncApplicationIcon()
             state.onOpenSettings = { [weak settings] in
-                settings?.show()
+                settings?.show(section: nil)
+            }
+            state.onOpenSettingsSection = { [weak settings] section in
+                settings?.show(section: section)
             }
             state.onOpenUpdateWindow = { [weak updateWindow] in
                 updateWindow?.show()
@@ -136,10 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.onAccessibilityRevoked = { [weak self] in
                 self?.suspendCoreServicesAndRequireAccessibility()
             }
-            state.onLanguageChanged = { [weak self, weak menuBar, weak settings, weak updateWindow] in
+            state.onLanguageChanged = { [weak self, weak menuBar, weak settings, weak updateWindow, weak activityHUD] in
                 menuBar?.updateIcon(pulsing: false)
                 settings?.refreshWindowTitle()
                 updateWindow?.refreshWindowTitle()
+                activityHUD?.syncVisibility()
                 self?.accessibilityGuide.refreshLanguage()
             }
             state.onShowToast = { [weak self] message, symbol in
@@ -181,10 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.alertStyle = .critical
             alert.messageText = L10n.pick(
                 zh: "HoldV 启动失败",
-                en: "HoldV Failed to Launch",
-                ja: "HoldV を起動できませんでした",
-                ko: "HoldV 시작 실패",
-                es: "Error al iniciar HoldV"
+                en: "HoldV Failed to Launch"
             )
             alert.informativeText = error.localizedDescription
             alert.runModal()
@@ -198,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         accessibilityGuide.dismissAll()
         notchIslandController?.stop()
+        floatingActivityHUD?.stop()
         appState?.stopBackgroundServices()
         commandVInterceptor?.stop()
         monitor?.stop()
@@ -236,7 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             monitor?.start()
             let cmdVActive = commandVInterceptor?.syncWithEnvironment() ?? false
             state.isCommandVInterceptorActive = cmdVActive
-            notchIslandController?.setEnabled(state.preferences.enableNotchIsland)
+            notchIslandController?.setEnabled(state.isNotchIslandEffectivelyEnabled)
+            floatingActivityHUD?.syncVisibility()
             menuBarController?.updateIcon(pulsing: false)
 
             // Pre-warm both floating panels & top-page thumbnails silently so the very first Hold ⌘V has zero jank
@@ -261,10 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self?.toastHUD.show(
                             message: L10n.pick(
                                 zh: "发现新版本 v\(release.version.normalizedString) · 可在菜单栏或设置中更新",
-                                en: "New version v\(release.version.normalizedString) available · Update from Menu Bar or Settings",
-                                ja: "新バージョン v\(release.version.normalizedString) があります · メニューバーまたは設定から更新できます",
-                                ko: "새 버전 v\(release.version.normalizedString) 사용 가능 · 메뉴 막대 또는 설정에서 업데이트",
-                                es: "Nueva versión v\(release.version.normalizedString) disponible · Actualiza desde la barra o Ajustes"
+                                en: "New version v\(release.version.normalizedString) available · Update from Menu Bar or Settings"
                             ),
                             symbol: "arrow.down.circle.fill"
                         )
@@ -287,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         commandVInterceptor?.stop()
         monitor?.stop()
         notchIslandController?.setEnabled(false)
+        floatingActivityHUD?.stop()
         appState?.stopBackgroundServices()
         panelController?.dismiss(immediately: true)
         appState?.isAccessibilityTrusted = false
@@ -333,26 +353,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .longPress:
             readyMsg = L10n.pick(
                 zh: "HoldV 已就绪 · 短按 ⌘V 秒贴，长按 ⌘V 呼出历史",
-                en: "HoldV is ready · Tap ⌘V to paste, hold ⌘V for history",
-                ja: "HoldV 準備完了 · 短押し ⌘V でペースト、長押しで履歴表示",
-                ko: "HoldV 준비 완료 · ⌘V 짧게 눌러 붙여넣기, 길게 눌러 기록 열기",
-                es: "HoldV listo · Toca ⌘V para pegar, mantén ⌘V para el historial"
+                en: "HoldV is ready · Tap ⌘V to paste, hold ⌘V for history"
             )
         case .alwaysOpen:
             readyMsg = L10n.pick(
                 zh: "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板",
-                en: "HoldV is ready · Press ⌘V to open clipboard history",
-                ja: "HoldV 準備完了 · ⌘V でクリップボード履歴を開けます",
-                ko: "HoldV 준비 완료 · ⌘V를 눌러 클립보드 열기",
-                es: "HoldV listo · Pulsa ⌘V para abrir el portapapeles"
+                en: "HoldV is ready · Press ⌘V to open clipboard history"
             )
         case .disabled:
             readyMsg = L10n.pick(
                 zh: "HoldV 已就绪 · 点击菜单栏图标即可打开历史",
-                en: "HoldV is ready · Click the menu bar icon to open history",
-                ja: "HoldV 準備完了 · メニューバーアイコンから履歴を開けます",
-                ko: "HoldV 준비 완료 · 메뉴 막대 아이콘을 클릭해 기록 열기",
-                es: "HoldV listo · Haz clic en el icono de la barra de menús"
+                en: "HoldV is ready · Click the menu bar icon to open history"
             )
         }
         toastHUD.show(message: readyMsg, symbol: "doc.on.clipboard")

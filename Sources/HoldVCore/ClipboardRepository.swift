@@ -30,6 +30,9 @@ public final class ClipboardRepository {
         sourceAppBundleID: String?,
         sourceAppName: String?,
         preferences: AppPreferences,
+        maxHistoryCountOverride: Int? = nil,
+        deferGarbageCollection: Bool = false,
+        isRemoteHandoff: Bool = false,
         now: Date = Date()
     ) throws -> ClipboardItem? {
         let candidate: ClipboardItem
@@ -74,7 +77,8 @@ public final class ClipboardRepository {
                 sourceAppBundleID: sourceAppBundleID,
                 sourceAppName: sourceAppName,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
+                isRemoteHandoff: isRemoteHandoff
             )
 
         case .image(let pngData, let width, let height):
@@ -99,7 +103,8 @@ public final class ClipboardRepository {
                 sourceAppBundleID: sourceAppBundleID,
                 sourceAppName: sourceAppName,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
+                isRemoteHandoff: isRemoteHandoff
             )
 
         case .files(let paths, let totalByteSize):
@@ -119,20 +124,47 @@ public final class ClipboardRepository {
                 sourceAppBundleID: sourceAppBundleID,
                 sourceAppName: sourceAppName,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
+                isRemoteHandoff: isRemoteHandoff
             )
         }
 
         let saved = try store.upsert(candidate)
-        try applyRetention(preferences: preferences, now: now)
+        try applyRetention(
+            maxUnpinnedCount: maxHistoryCountOverride ?? preferences.maxHistoryCount,
+            retentionDays: preferences.retentionDays,
+            now: now,
+            deferGarbageCollection: deferGarbageCollection
+        )
         return saved
     }
 
-    public func fetchAll() throws -> [ClipboardItem] {
-        try store.fetchAll()
+    public func fetchAll(limit: Int? = nil) throws -> [ClipboardItem] {
+        try store.fetchAll(limit: limit)
     }
 
-    public func togglePin(id: UUID) throws -> ClipboardItem? {
+    /// Hydrates a hot `ClipboardItem` whose full body lives in `clipboard_bodies` (`hasExternalBody == true`).
+    /// Returns immediately in O(1) when the item is already complete in memory.
+    public func hydrateItem(_ item: ClipboardItem) -> ClipboardItem {
+        guard item.hasExternalBody else { return item }
+        if let body = try? store.fetchBody(id: item.id) {
+            return item.withHydratedBody(plainText: body.plainText, ocrText: body.ocrText)
+        }
+        return item
+    }
+
+    /// Returns the full plain text for an item, loading from `clipboard_bodies` only when `hasExternalBody == true`.
+    public func fullPlainText(for item: ClipboardItem) -> String {
+        guard item.hasExternalBody else { return item.plainText }
+        return (try? store.fetchBody(id: item.id))?.plainText ?? item.plainText
+    }
+
+    /// Trigram FTS5 search across hot + cold full-text bodies.
+    public func searchFTS(query: String, limit: Int = 300) -> [UUID] {
+        (try? store.searchFTS(query: query, limit: limit)) ?? []
+    }
+
+    public func togglePin(id: UUID, now: Date = Date()) throws -> ClipboardItem? {
         try store.togglePin(id: id)
     }
 
@@ -198,25 +230,50 @@ public final class ClipboardRepository {
         try collectGarbage()
     }
 
-    public func applyRetention(preferences: AppPreferences, now: Date = Date()) throws {
-        let cutoff: Date? = if preferences.retentionDays > 0 {
-            now.addingTimeInterval(-Double(preferences.retentionDays) * 86_400)
+    public func applyRetention(
+        preferences: AppPreferences,
+        now: Date = Date(),
+        deferGarbageCollection: Bool = false
+    ) throws {
+        try applyRetention(
+            maxUnpinnedCount: preferences.maxHistoryCount,
+            retentionDays: preferences.retentionDays,
+            now: now,
+            deferGarbageCollection: deferGarbageCollection
+        )
+    }
+
+    public func applyRetention(
+        maxUnpinnedCount: Int,
+        retentionDays: Int,
+        now: Date = Date(),
+        deferGarbageCollection: Bool = false
+    ) throws {
+        let cutoff: Date? = if retentionDays > 0 {
+            now.addingTimeInterval(-Double(retentionDays) * 86_400)
         } else {
             nil
         }
-        try store.prune(maxUnpinnedCount: preferences.maxHistoryCount, olderThan: cutoff)
-        try collectGarbage()
+        try store.prune(maxUnpinnedCount: maxUnpinnedCount, olderThan: cutoff)
+        if !deferGarbageCollection {
+            try collectGarbage()
+        }
     }
 
-    public func collectGarbage() throws {
+    public func activeAndProtectedBlobKeys() throws -> Set<String> {
         var keepKeys = try store.activeBlobKeys()
         for keys in protectedUndoBlobKeys.values {
             keepKeys.formUnion(keys)
         }
+        return keepKeys
+    }
+
+    public func collectGarbage() throws {
+        let keepKeys = try activeAndProtectedBlobKeys()
         blobs.collectGarbage(keeping: keepKeys)
     }
 
-    public func stats() throws -> StorageStats {
-        try store.stats(blobBytes: blobs.totalByteSize())
+    public func stats(blobBytes: Int64? = nil) throws -> StorageStats {
+        try store.stats(blobBytes: blobBytes ?? blobs.totalByteSize())
     }
 }

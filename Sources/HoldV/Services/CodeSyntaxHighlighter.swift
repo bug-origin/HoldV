@@ -40,6 +40,7 @@ final class TextPreviewCache {
         let itemID: UUID
         let contentHash: String
         let isDark: Bool
+        let isHydrated: Bool
     }
 
     private var cache: [CacheKey: AnalyzedTextPreview] = [:]
@@ -48,7 +49,7 @@ final class TextPreviewCache {
     private init() {}
 
     func cachedPreview(for item: ClipboardItem, isDark: Bool) -> AnalyzedTextPreview? {
-        cache[CacheKey(itemID: item.id, contentHash: item.contentHash, isDark: isDark)]
+        cache[CacheKey(itemID: item.id, contentHash: item.contentHash, isDark: isDark, isHydrated: !item.hasExternalBody)]
     }
 
     func clearCache() {
@@ -61,7 +62,7 @@ final class TextPreviewCache {
         blobs: BlobStorage,
         isDark: Bool
     ) async -> AnalyzedTextPreview {
-        let key = CacheKey(itemID: item.id, contentHash: item.contentHash, isDark: isDark)
+        let key = CacheKey(itemID: item.id, contentHash: item.contentHash, isDark: isDark, isHydrated: !item.hasExternalBody)
         if let existing = cache[key] {
             return existing
         }

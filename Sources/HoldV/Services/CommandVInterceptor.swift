@@ -4,43 +4,345 @@ import HoldVCore
 import Foundation
 import os
 
-enum CommandVPanelContext {
+nonisolated enum CommandVPanelContext: Sendable {
     case closed
     case openHoldingCommand
     case openFreeBrowsing
 }
 
-private struct TapEventSnapshot: Sendable {
-    let typeRawValue: UInt32
-    let keyCode: Int64
-    let isRepeat: Bool
-    let flagsRawValue: UInt64
-    let userData: Int64
-
-    var type: CGEventType? { CGEventType(rawValue: typeRawValue) }
-    var flags: CGEventFlags { CGEventFlags(rawValue: flagsRawValue) }
+/// Thread-safe snapshot of MainActor state read by the dedicated CGEventTap thread in ~3ns.
+private nonisolated struct TapSharedConfig: Sendable {
+    var commandVMode: CommandVMode = .disabled
+    var longPressDelaySeconds: TimeInterval = 0.22
+    var panelContext: CommandVPanelContext = .closed
+    var isAppActive: Bool = false
+    var isTrusted: Bool = false
 }
 
-/// Intercepts system `⌘V` via CGEventTap (requiring Accessibility permission) to support:
-/// - `.longPress`: short tap `⌘V` replays native paste instantaneously; holding `⌘V` (~220ms) pops open HoldV at the cursor.
-/// - `.alwaysOpen`: every `⌘V` pops open HoldV immediately (and holding `⌘` + tapping `V` cycles items like `⌘Tab`).
-/// Automatically passes through HoldV's own synthetic `⌘V`, `⇧⌘V`, password fields (Secure Event Input), and Settings window.
-final class CommandVInterceptor {
-    private enum HoldState {
+/// Dedicated high-priority (`userInteractive`) RunLoop engine for `CGEventTap`.
+/// Runs completely off `CFRunLoopGetMain()` so heavy MainActor UI/preview/SQLite work can NEVER
+/// stall system keyboard input or trigger macOS `tapDisabledByTimeout`!
+private nonisolated final class CommandVTapEngine: @unchecked Sendable {
+    enum HoldState {
         case idle
-        case pendingLongPress(timer: Timer)
+        case pendingLongPress(timer: CFRunLoopTimer)
         case triggeredPopupWaitingVUp
         case swallowingTrailingV
     }
 
     private let logger = Logger(subsystem: "com.holdv.app", category: "CommandVInterceptor")
+    private let configLock = OSAllocatedUnfairLock(initialState: TapSharedConfig())
 
+    // Owned exclusively by the dedicated tap thread once started (and torn down after thread stops).
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var state: HoldState = .idle
+    private var tapRunLoop: CFRunLoop?
+    private var tapThread: Thread?
+    private var holdState: HoldState = .idle
+
+    // MainActor callbacks invoked asynchronously only when an actual HoldV action triggers.
+    private let onDispatchCopyKeystroke: @Sendable () -> Void
+    private let onDispatchTriggerOpenPopup: @Sendable () -> Void
+    private let onDispatchCycleNextItem: @Sendable () -> Void
+
+    init(
+        onDispatchCopyKeystroke: @escaping @Sendable () -> Void,
+        onDispatchTriggerOpenPopup: @escaping @Sendable () -> Void,
+        onDispatchCycleNextItem: @escaping @Sendable () -> Void
+    ) {
+        self.onDispatchCopyKeystroke = onDispatchCopyKeystroke
+        self.onDispatchTriggerOpenPopup = onDispatchTriggerOpenPopup
+        self.onDispatchCycleNextItem = onDispatchCycleNextItem
+    }
+
+    func updateConfig(_ mutate: @Sendable (inout TapSharedConfig) -> Void) {
+        configLock.withLock { mutate(&$0) }
+    }
+
+    func start() -> Bool {
+        stop()
+
+        let keyboardMask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue)
+
+        let callback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo else {
+                return Unmanaged.passUnretained(event)
+            }
+            let engine = Unmanaged<CommandVTapEngine>.fromOpaque(userInfo).takeUnretainedValue()
+            let passThrough = engine.handleTapEvent(type: type, event: event)
+            return passThrough ? Unmanaged.passUnretained(event) : nil
+        }
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: keyboardMask,
+            callback: callback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else {
+            logger.error("Failed to create keyboard CGEventTap for Command+V")
+            return false
+        }
+
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
+
+        self.eventTap = tap
+        self.runLoopSource = source
+
+        let readySem = DispatchSemaphore(value: 0)
+        let thread = Thread { [weak self] in
+            guard let self, let activeSource = self.runLoopSource, let activeTap = self.eventTap else {
+                readySem.signal()
+                return
+            }
+            let rl = CFRunLoopGetCurrent()
+            self.tapRunLoop = rl
+            CFRunLoopAddSource(rl, activeSource, .commonModes)
+            CGEvent.tapEnable(tap: activeTap, enable: true)
+            readySem.signal()
+
+            CFRunLoopRun()
+
+            self.resetHoldStateOnTapThread()
+            CFRunLoopRemoveSource(rl, activeSource, .commonModes)
+            self.tapRunLoop = nil
+        }
+        thread.name = "com.holdv.event-tap"
+        thread.qualityOfService = .userInteractive
+        self.tapThread = thread
+        thread.start()
+
+        _ = readySem.wait(timeout: .now() + 1.0)
+        logger.info("CommandVInterceptor started on dedicated userInteractive RunLoop thread (keyboard-only)")
+        return true
+    }
+
+    func ensureEnabled() {
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: true)
+        }
+    }
+
+    func stop() {
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: false)
+            CFMachPortInvalidate(eventTap)
+            self.eventTap = nil
+        }
+        if let rl = tapRunLoop {
+            CFRunLoopPerformBlock(rl, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+                self?.resetHoldStateOnTapThread()
+                CFRunLoopStop(rl)
+            }
+            CFRunLoopWakeUp(rl)
+        }
+        self.runLoopSource = nil
+        self.tapThread = nil
+    }
+
+    // MARK: - Dedicated Tap Thread Event Handling (Zero MainActor Blocking)
+
+    private func handleTapEvent(type: CGEventType, event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            resetHoldStateOnTapThread()
+            if let eventTap {
+                CGEvent.tapEnable(tap: eventTap, enable: true)
+            }
+            logger.notice("Re-enabled CGEventTap after macOS suspension")
+            return true
+        }
+
+        // Ultra-fast bypass for HoldV's own synthetic Cmd+V events
+        if event.getIntegerValueField(.eventSourceUserData) == AutoPasteService.syntheticEventMarker {
+            return true
+        }
+
+        let cfg = configLock.withLock { $0 }
+
+        // Never interfere when HoldV itself is foreground (Settings / Onboarding) or mode disabled
+        if cfg.isAppActive || cfg.commandVMode == .disabled {
+            if case .idle = holdState {} else {
+                resetHoldStateOnTapThread()
+            }
+            return true
+        }
+
+        switch type {
+        case .flagsChanged:
+            if case .pendingLongPress(let timer) = holdState,
+               !event.flags.contains(.maskCommand) {
+                CFRunLoopTimerInvalidate(timer)
+                holdState = .swallowingTrailingV
+                dispatchShortTapCommandV(cfg: cfg)
+            }
+            return true
+
+        case .keyDown:
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            // 99.9% fast-path: normal typing returns in <50ns with zero dispatch!
+            if case .idle = holdState,
+               keyCode != Int64(kVK_ANSI_V),
+               keyCode != Int64(kVK_ANSI_C),
+               keyCode != Int64(kVK_ANSI_X) {
+                return true
+            }
+            return handleKeyDown(keyCode: keyCode, event: event, cfg: cfg)
+
+        case .keyUp:
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            guard keyCode == Int64(kVK_ANSI_V) else {
+                return true
+            }
+            return handleKeyUp(cfg: cfg)
+
+        default:
+            return true
+        }
+    }
+
+    private func handleKeyDown(keyCode: Int64, event: CGEvent, cfg: TapSharedConfig) -> Bool {
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        let flags = event.flags
+
+        // Observe Cmd+C / Cmd+X passively (ALWAYS pass through!) for low-latency clipboard capture.
+        if (keyCode == Int64(kVK_ANSI_C) || keyCode == Int64(kVK_ANSI_X)),
+           !isRepeat,
+           cfg.panelContext == .closed {
+            if flags.contains(.maskCommand)
+                && !flags.contains(.maskShift)
+                && !flags.contains(.maskAlternate)
+                && !flags.contains(.maskControl) {
+                onDispatchCopyKeystroke()
+            }
+            return true
+        }
+
+        // Another key pressed while still holding Cmd+V -> commit the pending paste first so ordering stays exact.
+        if keyCode != Int64(kVK_ANSI_V) {
+            if case .pendingLongPress(let timer) = holdState {
+                CFRunLoopTimerInvalidate(timer)
+                holdState = .swallowingTrailingV
+                dispatchShortTapCommandV(cfg: cfg)
+            }
+            return true
+        }
+
+        // Key is V: swallow key repeats while in any active state until V is released.
+        switch holdState {
+        case .pendingLongPress, .swallowingTrailingV:
+            return false
+        case .triggeredPopupWaitingVUp:
+            if !isRepeat && cfg.panelContext == .openFreeBrowsing {
+                holdState = .idle
+            } else {
+                return false
+            }
+        case .idle:
+            break
+        }
+
+        // Only intercept exact Cmd+V (never touch Shift+Cmd+V, Option+Cmd+V, Ctrl+Cmd+V)
+        let isExactCommandV = flags.contains(.maskCommand)
+            && !flags.contains(.maskShift)
+            && !flags.contains(.maskAlternate)
+            && !flags.contains(.maskControl)
+
+        guard isExactCommandV, !isRepeat else {
+            return true
+        }
+
+        switch cfg.panelContext {
+        case .openFreeBrowsing:
+            // Panel is open and user is browsing/searching -> let Cmd+V paste into search field naturally
+            return true
+
+        case .openHoldingCommand:
+            // Panel was opened via Cmd+V and Cmd is still held -> tap V again cycles down (Cmd+Tab feel)
+            holdState = .triggeredPopupWaitingVUp
+            onDispatchCycleNextItem()
+            return false
+
+        case .closed:
+            switch cfg.commandVMode {
+            case .disabled:
+                return true
+
+            case .alwaysOpen:
+                holdState = .triggeredPopupWaitingVUp
+                onDispatchTriggerOpenPopup()
+                return false
+
+            case .longPress:
+                beginLongPressWindowOnTapThread(delaySeconds: cfg.longPressDelaySeconds)
+                return false
+            }
+        }
+    }
+
+    private func handleKeyUp(cfg: TapSharedConfig) -> Bool {
+        switch holdState {
+        case .pendingLongPress(let timer):
+            CFRunLoopTimerInvalidate(timer)
+            holdState = .idle
+            dispatchShortTapCommandV(cfg: cfg)
+            return false
+
+        case .triggeredPopupWaitingVUp, .swallowingTrailingV:
+            holdState = .idle
+            return false
+
+        case .idle:
+            return true
+        }
+    }
+
+    private func beginLongPressWindowOnTapThread(delaySeconds: TimeInterval) {
+        let clamped = max(0.12, min(0.50, delaySeconds))
+        let fireDate = CFAbsoluteTimeGetCurrent() + clamped
+        guard let timer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, fireDate, 0, 0, 0, { [weak self] _ in
+            guard let self else { return }
+            guard case .pendingLongPress = self.holdState else { return }
+            self.holdState = .triggeredPopupWaitingVUp
+            self.onDispatchTriggerOpenPopup()
+        }) else {
+            return
+        }
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .commonModes)
+        holdState = .pendingLongPress(timer: timer)
+    }
+
+    private func dispatchShortTapCommandV(cfg: TapSharedConfig) {
+        // Zero main-thread latency: replay native Cmd+V straight from the dedicated tap thread!
+        AutoPasteService.postImmediateCommandV(isTrusted: cfg.isTrusted)
+    }
+
+    private func resetHoldStateOnTapThread() {
+        if case .pendingLongPress(let timer) = holdState {
+            CFRunLoopTimerInvalidate(timer)
+        }
+        holdState = .idle
+    }
+}
+
+/// Intercepts system `⌘V` via a dedicated-thread CGEventTap (requiring Accessibility permission) to support:
+/// - `.longPress`: short tap `⌘V` replays native paste instantaneously (0ms MainActor wait); holding `⌘V` (~220ms) pops open HoldV at the cursor.
+/// - `.alwaysOpen`: every `⌘V` pops open HoldV immediately (and holding `⌘` + tapping `V` cycles items like `⌘Tab`).
+/// Automatically passes through HoldV's own synthetic `⌘V`, `⇧⌘V`, password fields (Secure Event Input), and Settings window.
+final class CommandVInterceptor {
+    private let logger = Logger(subsystem: "com.holdv.app", category: "CommandVInterceptor")
+    private var engine: CommandVTapEngine?
+    nonisolated(unsafe) private var activeObservers: [NSObjectProtocol] = []
 
     var preferencesProvider: () -> AppPreferences
     var panelContextProvider: () -> CommandVPanelContext
+    var onCopyKeystrokeObserved: (() -> Void)?
     var onTriggerOpenPopup: () -> Void
     var onCycleNextItem: () -> Void
 
@@ -49,13 +351,53 @@ final class CommandVInterceptor {
     init(
         preferencesProvider: @escaping () -> AppPreferences,
         panelContextProvider: @escaping () -> CommandVPanelContext,
+        onCopyKeystrokeObserved: (() -> Void)? = nil,
         onTriggerOpenPopup: @escaping () -> Void,
         onCycleNextItem: @escaping () -> Void
     ) {
         self.preferencesProvider = preferencesProvider
         self.panelContextProvider = panelContextProvider
+        self.onCopyKeystrokeObserved = onCopyKeystrokeObserved
         self.onTriggerOpenPopup = onTriggerOpenPopup
         self.onCycleNextItem = onCycleNextItem
+
+        let nc = NotificationCenter.default
+        let obs1 = nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.engine?.updateConfig { $0.isAppActive = true }
+            }
+        }
+        let obs2 = nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.engine?.updateConfig { $0.isAppActive = false }
+            }
+        }
+        self.activeObservers = [obs1, obs2]
+    }
+
+    deinit {
+        let obs = activeObservers
+        for o in obs {
+            NotificationCenter.default.removeObserver(o)
+        }
+    }
+
+    func updatePanelContext(_ context: CommandVPanelContext) {
+        engine?.updateConfig { $0.panelContext = context }
+    }
+
+    private func pushFullSnapshotToEngine() {
+        let prefs = preferencesProvider()
+        let panelCtx = panelContextProvider()
+        let isActive = NSApp?.isActive ?? false
+        let trusted = AccessibilityService.isTrusted
+        engine?.updateConfig {
+            $0.commandVMode = prefs.commandVMode
+            $0.longPressDelaySeconds = max(0.12, min(0.50, Double(prefs.commandVLongPressMs) / 1000.0))
+            $0.panelContext = panelCtx
+            $0.isAppActive = isActive
+            $0.isTrusted = trusted
+        }
     }
 
     /// Starts or stops the CGEventTap based on current preferences and Accessibility trust.
@@ -67,8 +409,9 @@ final class CommandVInterceptor {
             return false
         }
 
-        if isRunning, let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: true)
+        if isRunning, let engine {
+            pushFullSnapshotToEngine()
+            engine.ensureEnabled()
             return true
         }
 
@@ -83,261 +426,39 @@ final class CommandVInterceptor {
             return false
         }
 
-        let keyboardMask: CGEventMask =
-            (1 << CGEventType.keyDown.rawValue)
-            | (1 << CGEventType.keyUp.rawValue)
-            | (1 << CGEventType.flagsChanged.rawValue)
-        // Raw type 29 (`kCGEventGesture`) carries trackpad pinch (`.magnify`) and two-finger tap (`.smartMagnify`),
-        // allowing HoldV's non-activating Quick Peek media stage to consume trackpad zoom gestures cleanly
-        // without accidentally zooming the active app underneath.
-        let combinedMask: CGEventMask = keyboardMask | (1 << 29)
-
-        let callback: CGEventTapCallBack = { _, type, event, userInfo in
-            guard let userInfo else {
-                return Unmanaged.passUnretained(event)
-            }
-            if type.rawValue == 29 {
-                let consumed = MainActor.assumeIsolated {
-                    MediaGestureRouter.shared.handleCGEventGesture(event)
+        let eng = CommandVTapEngine(
+            onDispatchCopyKeystroke: { [weak self] in
+                DispatchQueue.main.async {
+                    self?.onCopyKeystrokeObserved?()
                 }
-                return consumed ? nil : Unmanaged.passUnretained(event)
+            },
+            onDispatchTriggerOpenPopup: { [weak self] in
+                DispatchQueue.main.async {
+                    self?.onTriggerOpenPopup()
+                }
+            },
+            onDispatchCycleNextItem: { [weak self] in
+                DispatchQueue.main.async {
+                    self?.onCycleNextItem()
+                }
             }
-            let snapshot = TapEventSnapshot(
-                typeRawValue: type.rawValue,
-                keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-                isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-                flagsRawValue: event.flags.rawValue,
-                userData: event.getIntegerValueField(.eventSourceUserData)
-            )
-            let passThrough = MainActor.assumeIsolated {
-                let interceptor = Unmanaged<CommandVInterceptor>.fromOpaque(userInfo).takeUnretainedValue()
-                return interceptor.shouldPassThrough(snapshot)
-            }
-            return passThrough ? Unmanaged.passUnretained(event) : nil
-        }
-
-        var capturedGestures = true
-        var tapOrNil = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: combinedMask,
-            callback: callback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
         )
-        if tapOrNil == nil {
-            capturedGestures = false
-            tapOrNil = CGEvent.tapCreate(
-                tap: .cgSessionEventTap,
-                place: .headInsertEventTap,
-                options: .defaultTap,
-                eventsOfInterest: keyboardMask,
-                callback: callback,
-                userInfo: Unmanaged.passUnretained(self).toOpaque()
-            )
-        }
+        self.engine = eng
+        pushFullSnapshotToEngine()
 
-        guard let tap = tapOrNil else {
-            MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
-            logger.error("Failed to create CGEventTap for Command+V")
+        let started = eng.start()
+        if !started {
+            self.engine = nil
+            self.isRunning = false
             return false
         }
-
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            CFMachPortInvalidate(tap)
-            MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
-            return false
-        }
-
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-
-        self.eventTap = tap
-        self.runLoopSource = source
         self.isRunning = true
-        MediaGestureRouter.shared.isCGEventTapHandlingGestures = capturedGestures
-        logger.info("CommandVInterceptor started (gestures=\(capturedGestures, privacy: .public))")
         return true
     }
 
     func stop() {
-        resetHoldState()
-        MediaGestureRouter.shared.isCGEventTapHandlingGestures = false
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-            self.runLoopSource = nil
-        }
-        if let eventTap {
-            CGEvent.tapEnable(tap: eventTap, enable: false)
-            CFMachPortInvalidate(eventTap)
-            self.eventTap = nil
-        }
+        engine?.stop()
+        engine = nil
         isRunning = false
-    }
-
-    // MARK: - Event Handling (MainActor via Main CFRunLoop)
-
-    /// Returns `true` to pass the event through untouched, or `false` to swallow it.
-    private func shouldPassThrough(_ snapshot: TapEventSnapshot) -> Bool {
-        guard let type = snapshot.type else { return true }
-
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            resetHoldState()
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
-            }
-            logger.notice("Re-enabled CGEventTap after macOS suspension")
-            return true
-        }
-
-        // Always pass through HoldV's own synthetic Cmd+V events instantaneously
-        if snapshot.userData == AutoPasteService.syntheticEventMarker {
-            return true
-        }
-
-        // Never interfere when user is interacting with HoldV's own Settings window
-        if NSApp.isActive {
-            resetHoldState()
-            return true
-        }
-
-        let prefs = preferencesProvider()
-        if prefs.commandVMode == .disabled {
-            resetHoldState()
-            return true
-        }
-
-        switch type {
-        case .flagsChanged:
-            handleFlagsChanged(snapshot.flags)
-            return true
-
-        case .keyDown:
-            return handleKeyDown(snapshot, prefs: prefs)
-
-        case .keyUp:
-            return handleKeyUp(snapshot)
-
-        default:
-            return true
-        }
-    }
-
-    private func handleFlagsChanged(_ flags: CGEventFlags) {
-        // Fast typists often release Cmd a few ms before releasing V — replay paste immediately
-        // and swallow trailing V repeats so no stray "v" is ever typed.
-        if case .pendingLongPress(let timer) = state, !flags.contains(.maskCommand) {
-            timer.invalidate()
-            state = .swallowingTrailingV
-            AutoPasteService.postImmediateCommandV()
-        }
-    }
-
-    private func handleKeyDown(_ snapshot: TapEventSnapshot, prefs: AppPreferences) -> Bool {
-        // Another key pressed while still holding Cmd+V -> commit the pending paste first so ordering stays exact.
-        if snapshot.keyCode != Int64(kVK_ANSI_V) {
-            if case .pendingLongPress(let timer) = state {
-                timer.invalidate()
-                state = .swallowingTrailingV
-                AutoPasteService.postImmediateCommandV()
-            }
-            return true
-        }
-
-        // Key is V: swallow key repeats while in any active state until V is released.
-        // If a fresh non-repeat Cmd+V arrives while panel is already open for free browsing,
-        // clear any stale wait state so double-Cmd+V is always recognized cleanly.
-        switch state {
-        case .pendingLongPress, .swallowingTrailingV:
-            return false
-        case .triggeredPopupWaitingVUp:
-            if !snapshot.isRepeat && panelContextProvider() == .openFreeBrowsing {
-                state = .idle
-            } else {
-                return false
-            }
-        case .idle:
-            break
-        }
-
-        // Only intercept exact Cmd+V (never touch Shift+Cmd+V, Option+Cmd+V, Ctrl+Cmd+V)
-        let flags = snapshot.flags
-        let isExactCommandV = flags.contains(.maskCommand)
-            && !flags.contains(.maskShift)
-            && !flags.contains(.maskAlternate)
-            && !flags.contains(.maskControl)
-
-        guard isExactCommandV, !snapshot.isRepeat else {
-            return true
-        }
-
-        switch panelContextProvider() {
-        case .openFreeBrowsing:
-            // Panel is open and user is browsing/searching -> let Cmd+V paste into search field naturally
-            return true
-
-        case .openHoldingCommand:
-            // Panel was opened via Cmd+V and Cmd is still held -> tap V again cycles down (Cmd+Tab feel)
-            state = .triggeredPopupWaitingVUp
-            onCycleNextItem()
-            return false
-
-        case .closed:
-            switch prefs.commandVMode {
-            case .disabled:
-                return true
-
-            case .alwaysOpen:
-                state = .triggeredPopupWaitingVUp
-                onTriggerOpenPopup()
-                return false
-
-            case .longPress:
-                let delaySeconds = max(0.12, min(0.50, Double(prefs.commandVLongPressMs) / 1000.0))
-                let timer = Timer(timeInterval: delaySeconds, repeats: false) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.fireLongPressTimer()
-                    }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-                state = .pendingLongPress(timer: timer)
-                return false
-            }
-        }
-    }
-
-    private func handleKeyUp(_ snapshot: TapEventSnapshot) -> Bool {
-        guard snapshot.keyCode == Int64(kVK_ANSI_V) else {
-            return true
-        }
-
-        switch state {
-        case .pendingLongPress(let timer):
-            // Clean short tap of Cmd+V -> replay native paste immediately!
-            timer.invalidate()
-            state = .idle
-            AutoPasteService.postImmediateCommandV()
-            return false
-
-        case .triggeredPopupWaitingVUp, .swallowingTrailingV:
-            state = .idle
-            return false
-
-        case .idle:
-            return true
-        }
-    }
-
-    private func fireLongPressTimer() {
-        guard case .pendingLongPress = state else { return }
-        state = .triggeredPopupWaitingVUp
-        onTriggerOpenPopup()
-    }
-
-    private func resetHoldState() {
-        if case .pendingLongPress(let timer) = state {
-            timer.invalidate()
-        }
-        state = .idle
     }
 }

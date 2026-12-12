@@ -53,6 +53,20 @@ final class PreferencesStore {
         }
     }
 
+    /// Synchronizes HoldV's per-app `AppleLanguages` default with HoldV's chosen language so native
+    /// macOS frameworks (such as VisionKit Live Text Translate) match HoldV's UI language rather than
+    /// falling back to a mismatched OS primary language (e.g. `en-JP` while HoldV UI is `zh-Hans`).
+    func syncAppAppleLanguages(for language: AppLanguage) {
+        switch language {
+        case .zhHans:
+            defaults.set(["zh-Hans", "en"], forKey: "AppleLanguages")
+        case .en:
+            defaults.set(["en", "zh-Hans"], forKey: "AppleLanguages")
+        case .system:
+            defaults.removeObject(forKey: "AppleLanguages")
+        }
+    }
+
     func loadRepeatRecommender() -> RepeatCountRecommender {
         guard let data = defaults.data(forKey: repeatRecommenderKey) else {
             return RepeatCountRecommender()

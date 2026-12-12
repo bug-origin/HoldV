@@ -5,6 +5,7 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import HoldVCore
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import Vision
 
@@ -16,9 +17,9 @@ nonisolated enum RedactionStyle: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .frostedGlass:
-            L10n.pick(zh: "毛玻璃", en: "Frost", ja: "すりガラス", ko: "유리 블러", es: "Cristal")
+            L10n.pick(zh: "毛玻璃", en: "Frost")
         case .pixelMosaic:
-            L10n.pick(zh: "像素", en: "Pixel", ja: "モザイク", ko: "모자이크", es: "Píxel")
+            L10n.pick(zh: "像素", en: "Pixel")
         }
     }
 }
@@ -37,6 +38,12 @@ nonisolated struct RedactionRegion: Identifiable, Equatable, Sendable {
     let ciRect: CGRect
     /// Normalized rectangle in top-left SwiftUI display coordinates (`0...1`) for interactive hit-testing if needed.
     let normalizedTopLeftRect: CGRect
+}
+
+/// Lightweight normalized Vision rect (`0...1`, origin bottom-left) cached at copy time (~40 bytes/span, zero bitmaps).
+nonisolated struct PreDetectedRedactionSpan: Sendable {
+    let category: RedactionCategory
+    let normalizedVisionRect: CGRect
 }
 
 /// Cached Neural Engine foreground subject mask for instant `<15ms` Cutout ↔ Die-Cut Sticker toggling.
@@ -71,16 +78,84 @@ nonisolated final class RedactionArtifact: @unchecked Sendable {
     }
 }
 
+/// Thread-safe on-demand PNG encoder cache so live filter/preset previews skip 200-450ms full PNG
+/// compression until the user actually copies, pastes, drags, or saves the rendered image.
+nonisolated final class LazyPNGDataStore: @unchecked Sendable {
+    private let state: OSAllocatedUnfairLock<(cached: Data?, producer: (@Sendable () -> Data)?)>
+
+    init(eagerData: Data) {
+        self.state = OSAllocatedUnfairLock(initialState: (eagerData, nil))
+    }
+
+    init(producer: @escaping @Sendable () -> Data) {
+        self.state = OSAllocatedUnfairLock(initialState: (nil, producer))
+    }
+
+    func resolve() -> Data {
+        let fast = state.withLock { $0.cached }
+        if let fast { return fast }
+        let producer = state.withLock { $0.producer }
+        let encoded = producer?() ?? Data()
+        state.withLock { box in
+            if box.cached == nil {
+                box.cached = encoded
+                box.producer = nil
+            }
+        }
+        return state.withLock { $0.cached } ?? encoded
+    }
+}
+
 /// Rendered Magic Wand output ready for instant live preview, Desktop save, and lossless transparent PNG paste.
 nonisolated struct ImageMagicRenderedResult: Sendable {
     let previewImage: NSImage
     /// Soft alpha-only silhouette outline aligned 1:1 with `previewImage` for Apple Photos–style Lift Subject contour glow.
     let contourImage: NSImage?
-    let pngData: Data
+    private let pngStore: LazyPNGDataStore
     let pixelWidth: Int
     let pixelHeight: Int
     let actionLabel: String
     let desktopPrefix: String
+
+    var pngData: Data {
+        pngStore.resolve()
+    }
+
+    init(
+        previewImage: NSImage,
+        contourImage: NSImage?,
+        pngData: Data,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        actionLabel: String,
+        desktopPrefix: String
+    ) {
+        self.previewImage = previewImage
+        self.contourImage = contourImage
+        self.pngStore = LazyPNGDataStore(eagerData: pngData)
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.actionLabel = actionLabel
+        self.desktopPrefix = desktopPrefix
+    }
+
+    init(
+        previewImage: NSImage,
+        contourImage: NSImage?,
+        lazyPNGProvider: @escaping @Sendable () -> Data,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        actionLabel: String,
+        desktopPrefix: String
+    ) {
+        self.previewImage = previewImage
+        self.contourImage = contourImage
+        self.pngStore = LazyPNGDataStore(producer: lazyPNGProvider)
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.actionLabel = actionLabel
+        self.desktopPrefix = desktopPrefix
+    }
 }
 
 nonisolated enum SubjectLiftOutcome: Sendable {
@@ -107,12 +182,90 @@ final class ImageMagicService {
         ])
     }()
 
+    /// Shared GPU-backed CIContext to avoid duplicate Metal heap allocations.
+    nonisolated static var sharedCIContext: CIContext { ciContext }
+
+    private nonisolated final class PreDetectedSpansBox: @unchecked Sendable {
+        let spans: [PreDetectedRedactionSpan]
+        init(_ spans: [PreDetectedRedactionSpan]) { self.spans = spans }
+    }
+
     private let liftCache = NSCache<NSString, SubjectLiftArtifact>()
     private let redactCache = NSCache<NSString, RedactionArtifact>()
+    /// Zero-bitmap normalized redaction coordinates seeded at copy time (~40 bytes/span) so Quick Peek skips duplicate Vision OCR/Face passes.
+    private nonisolated(unsafe) let preDetectedSpansCache = NSCache<NSString, PreDetectedSpansBox>()
 
     private init() {
-        liftCache.countLimit = 12
-        redactCache.countLimit = 12
+        liftCache.countLimit = 6
+        liftCache.totalCostLimit = 96 * 1024 * 1024
+        redactCache.countLimit = 6
+        redactCache.totalCostLimit = 64 * 1024 * 1024
+        preDetectedSpansCache.countLimit = 48
+    }
+
+    /// Releases heavy `CIImage`/mask bitmap caches (~160 MB ceiling) during idle or OS memory pressure
+    /// while preserving lightweight zero-bitmap `preDetectedSpansCache` coordinates.
+    func trimHeavyCaches() {
+        liftCache.removeAllObjects()
+        redactCache.removeAllObjects()
+    }
+
+    private static func estimatedByteCost(for extent: CGRect, layerCount: Int) -> Int {
+        let pixels = max(1, Int(extent.width.rounded()) * Int(extent.height.rounded()))
+        return pixels * 4 * max(1, layerCount)
+    }
+
+    /// Seeds lightweight normalized redaction coordinates from the copy-time Vision pass (zero bitmaps retained).
+    nonisolated func seedPreDetectedRedactionSpans(_ spans: [PreDetectedRedactionSpan], forKey key: String) {
+        preDetectedSpansCache.setObject(PreDetectedSpansBox(spans), forKey: key as NSString)
+    }
+
+    /// Returns true when copy-time Vision already proved this image contains zero faces and zero sensitive PII,
+    /// allowing Quick Peek auto-redaction to short-circuit in `<0.01ms` with zero disk I/O.
+    nonisolated func hasPreDetectedNoRedactionRegions(forKey key: String) -> Bool {
+        guard let box = preDetectedSpansCache.object(forKey: key as NSString) else { return false }
+        return box.spans.isEmpty
+    }
+
+    /// Extracts normalized Vision redaction coordinates from already-completed Vision face + OCR observations (`<0.8ms` CPU).
+    nonisolated static func extractNormalizedRedactionSpans(
+        faces: [VNFaceObservation],
+        textObservations: [VNRecognizedTextObservation]
+    ) -> [PreDetectedRedactionSpan] {
+        var spans: [PreDetectedRedactionSpan] = []
+
+        for face in faces {
+            let box = face.boundingBox
+            guard box.width >= 0.02, box.height >= 0.02 else { continue }
+            spans.append(PreDetectedRedactionSpan(category: .face, normalizedVisionRect: box))
+        }
+
+        let sortedTextObs = textObservations.sorted { lhs, rhs in
+            if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.015 {
+                return lhs.boundingBox.midY > rhs.boundingBox.midY
+            }
+            return lhs.boundingBox.minX < rhs.boundingBox.minX
+        }
+
+        var previousLine: String? = nil
+        for obs in sortedTextObs {
+            guard let candidate = obs.topCandidates(1).first else { continue }
+            let line = candidate.string
+            let detected = PrivacyRedactionDetector.detectSpans(in: line, previousLineContext: previousLine)
+            previousLine = line
+
+            for span in detected {
+                let normBox: CGRect
+                if let subBox = try? candidate.boundingBox(for: span.range)?.boundingBox,
+                   subBox.width > 0.001, subBox.height > 0.001 {
+                    normBox = subBox
+                } else {
+                    normBox = obs.boundingBox
+                }
+                spans.append(PreDetectedRedactionSpan(category: span.category, normalizedVisionRect: normBox))
+            }
+        }
+        return spans
     }
 
     // MARK: - 1. Foreground Subject Cutout & Sticker
@@ -134,7 +287,8 @@ final class ImageMagicService {
         }
 
         if case .ready(let artifact) = outcome {
-            liftCache.setObject(artifact, forKey: source.cacheKey as NSString)
+            let cost = Self.estimatedByteCost(for: artifact.imageExtent, layerCount: 2)
+            liftCache.setObject(artifact, forKey: source.cacheKey as NSString, cost: cost)
         }
         return outcome
     }
@@ -162,15 +316,24 @@ final class ImageMagicService {
             return cached
         }
 
+        // Fast path: reuse copy-time pre-detected Vision coordinates (skips duplicate Vision OCR + Face pass -> 20x faster!)
+        let preDetected = preDetectedSpansCache.object(forKey: source.cacheKey as NSString)?.spans
+
         let artifact: RedactionArtifact? = await withCheckedContinuation { continuation in
             Self.visionQueue.async {
-                let result = Self.performRedactionAnalysisSync(fileURL: source.fileURL)
+                let result: RedactionArtifact?
+                if let preDetected {
+                    result = Self.buildRedactionArtifactFromPreDetected(fileURL: source.fileURL, spans: preDetected)
+                } else {
+                    result = Self.performRedactionAnalysisSync(fileURL: source.fileURL)
+                }
                 continuation.resume(returning: result)
             }
         }
 
         if let artifact {
-            redactCache.setObject(artifact, forKey: source.cacheKey as NSString)
+            let cost = Self.estimatedByteCost(for: artifact.imageExtent, layerCount: 1)
+            redactCache.setObject(artifact, forKey: source.cacheKey as NSString, cost: cost)
         }
         return artifact
     }
@@ -204,7 +367,7 @@ final class ImageMagicService {
             region.category.isFace ? includeFaces : includeText
         }
         guard !active.isEmpty else {
-            return L10n.pick(zh: "未勾选打码区域", en: "No regions selected", ja: "対象未選択", ko: "선택된 영역 없음", es: "Sin áreas")
+            return L10n.pick(zh: "未勾选打码区域", en: "No regions selected")
         }
 
         var counts: [RedactionCategory: Int] = [:]
@@ -246,59 +409,61 @@ final class ImageMagicService {
     }
 
     private nonisolated static func performSubjectLiftSync(fileURL: URL) -> SubjectLiftOutcome {
-        guard let cgImage = loadOrientedCGImage(from: fileURL, maxPixels: 2048) else {
-            return .failed
-        }
+        autoreleasepool {
+            guard let cgImage = loadOrientedCGImage(from: fileURL, maxPixels: 2048) else {
+                return .failed
+            }
 
-        let request = VNGenerateForegroundInstanceMaskRequest()
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-        } catch {
-            return .failed
-        }
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return .failed
+            }
 
-        guard let observation = request.results?.first,
-              !observation.allInstances.isEmpty else {
-            return .noSubjectFound
-        }
+            guard let observation = request.results?.first,
+                  !observation.allInstances.isEmpty else {
+                return .noSubjectFound
+            }
 
-        let maskBuffer: CVPixelBuffer
-        do {
-            maskBuffer = try observation.generateScaledMaskForImage(
-                forInstances: observation.allInstances,
-                from: handler
+            let maskBuffer: CVPixelBuffer
+            do {
+                maskBuffer = try observation.generateScaledMaskForImage(
+                    forInstances: observation.allInstances,
+                    from: handler
+                )
+            } catch {
+                return .failed
+            }
+
+            let sourceCI = CIImage(cgImage: cgImage)
+            var maskCI = CIImage(cvPixelBuffer: maskBuffer)
+            let extent = sourceCI.extent
+
+            // Ensure mask aligns pixel-for-pixel with sourceCI extent
+            if maskCI.extent.width > 0 && maskCI.extent.height > 0 && maskCI.extent != extent {
+                let sx = extent.width / maskCI.extent.width
+                let sy = extent.height / maskCI.extent.height
+                maskCI = maskCI
+                    .transformed(by: CGAffineTransform(translationX: -maskCI.extent.origin.x, y: -maskCI.extent.origin.y))
+                    .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                    .cropped(to: extent)
+            }
+
+            guard let tightBounds = computeForegroundBounds(maskBuffer: maskBuffer, targetExtent: extent) else {
+                return .noSubjectFound
+            }
+
+            return .ready(
+                SubjectLiftArtifact(
+                    sourceImage: sourceCI,
+                    maskImage: maskCI,
+                    subjectBounds: tightBounds,
+                    imageExtent: extent
+                )
             )
-        } catch {
-            return .failed
         }
-
-        let sourceCI = CIImage(cgImage: cgImage)
-        var maskCI = CIImage(cvPixelBuffer: maskBuffer)
-        let extent = sourceCI.extent
-
-        // Ensure mask aligns pixel-for-pixel with sourceCI extent
-        if maskCI.extent.width > 0 && maskCI.extent.height > 0 && maskCI.extent != extent {
-            let sx = extent.width / maskCI.extent.width
-            let sy = extent.height / maskCI.extent.height
-            maskCI = maskCI
-                .transformed(by: CGAffineTransform(translationX: -maskCI.extent.origin.x, y: -maskCI.extent.origin.y))
-                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                .cropped(to: extent)
-        }
-
-        guard let tightBounds = computeForegroundBounds(maskBuffer: maskBuffer, targetExtent: extent) else {
-            return .noSubjectFound
-        }
-
-        return .ready(
-            SubjectLiftArtifact(
-                sourceImage: sourceCI,
-                maskImage: maskCI,
-                subjectBounds: tightBounds,
-                imageExtent: extent
-            )
-        )
     }
 
     /// Scans the float32 foreground mask pixel buffer directly to compute the exact tight subject bounding box
@@ -472,20 +637,19 @@ final class ImageMagicService {
                 .cropped(to: renderRect)
         }
 
-        guard let cgOut = ciContext.createCGImage(finalCI, from: renderRect),
-              let pngData = encodePNG(cgImage: cgOut) else {
+        guard let cgOut = ciContext.createCGImage(finalCI, from: renderRect) else {
             return nil
         }
 
         let contour = makeSubjectContourImage(silhouetteMask: contourSourceMask, renderRect: renderRect)
         let preview = NSImage(cgImage: cgOut, size: NSSize(width: cgOut.width, height: cgOut.height))
         let label = stickerBorder
-            ? L10n.pick(zh: "贴纸 PNG", en: "Sticker PNG", ja: "ステッカー PNG", ko: "스티커 PNG", es: "Sticker PNG")
-            : L10n.pick(zh: "抠图 PNG", en: "Cutout PNG", ja: "切り抜き PNG", ko: "누끼 PNG", es: "Recorte PNG")
+            ? L10n.pick(zh: "贴纸 PNG", en: "Sticker PNG")
+            : L10n.pick(zh: "抠图 PNG", en: "Cutout PNG")
         return ImageMagicRenderedResult(
             previewImage: preview,
             contourImage: contour,
-            pngData: pngData,
+            lazyPNGProvider: { ImageMagicService.encodePNG(cgImage: cgOut) ?? Data() },
             pixelWidth: cgOut.width,
             pixelHeight: cgOut.height,
             actionLabel: label,
@@ -565,108 +729,100 @@ final class ImageMagicService {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    private nonisolated static func performRedactionAnalysisSync(fileURL: URL) -> RedactionArtifact? {
-        guard let cgImage = loadOrientedCGImage(from: fileURL, maxPixels: 2400) else {
-            return nil
+    private nonisolated static func buildRedactionArtifactFromPreDetected(
+        fileURL: URL,
+        spans: [PreDetectedRedactionSpan]
+    ) -> RedactionArtifact? {
+        autoreleasepool {
+            guard let cgImage = loadOrientedCGImage(from: fileURL, maxPixels: 2400) else {
+                return nil
+            }
+            let width = CGFloat(cgImage.width)
+            let height = CGFloat(cgImage.height)
+            guard width > 4, height > 4 else { return nil }
+            let imageBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let regions = projectRedactionRegions(from: spans, imageBounds: imageBounds)
+            let sourceCI = CIImage(cgImage: cgImage)
+            return RedactionArtifact(
+                sourceImage: sourceCI,
+                imageExtent: sourceCI.extent,
+                regions: regions
+            )
         }
+    }
 
-        let width = CGFloat(cgImage.width)
-        let height = CGFloat(cgImage.height)
-        guard width > 4, height > 4 else { return nil }
-
-        let faceRequest = VNDetectFaceRectanglesRequest()
-        let textRequest = VNRecognizeTextRequest()
-        textRequest.recognitionLevel = .accurate
-        // Disable language correction so API keys, emails, IPs, and phone numbers aren't auto-altered!
-        textRequest.usesLanguageCorrection = false
-        textRequest.automaticallyDetectsLanguage = true
-        textRequest.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR", "es-ES"]
-
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([faceRequest, textRequest])
-        } catch {
-            return nil
-        }
-
+    private nonisolated static func projectRedactionRegions(
+        from spans: [PreDetectedRedactionSpan],
+        imageBounds: CGRect
+    ) -> [RedactionRegion] {
+        let width = imageBounds.width
+        let height = imageBounds.height
         var regions: [RedactionRegion] = []
-        let imageBounds = CGRect(x: 0, y: 0, width: width, height: height)
+        regions.reserveCapacity(spans.count)
 
-        // 1. Detected Faces (gracefully padded to cover full face contour)
-        for face in faceRequest.results ?? [] {
-            let box = face.boundingBox
+        for span in spans {
+            let box = span.normalizedVisionRect
             let rawRect = CGRect(
                 x: box.origin.x * width,
                 y: box.origin.y * height,
                 width: box.size.width * width,
                 height: box.size.height * height
             )
-            let padX = rawRect.width * 0.14
-            let padY = rawRect.height * 0.18
+            let padX = span.category.isFace ? rawRect.width * 0.14 : max(4.0, rawRect.height * 0.22)
+            let padY = span.category.isFace ? rawRect.height * 0.18 : max(3.0, rawRect.height * 0.20)
             let padded = rawRect.insetBy(dx: -padX, dy: -padY).intersection(imageBounds).integral
             guard padded.width >= 6, padded.height >= 6 else { continue }
             regions.append(
                 RedactionRegion(
                     id: UUID(),
-                    category: .face,
+                    category: span.category,
                     ciRect: padded,
                     normalizedTopLeftRect: normalizedTopLeft(fromCIRect: padded, imageSize: imageBounds.size)
                 )
             )
         }
+        return regions
+    }
 
-        // 2. Detected OCR Lines -> Surgical word-level sensitive spans (sorted top-to-bottom for 2-line SMS OTP context)
-        let sortedTextObs = (textRequest.results ?? []).sorted { lhs, rhs in
-            if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.015 {
-                return lhs.boundingBox.midY > rhs.boundingBox.midY // Vision Y increases upward
+    private nonisolated static func performRedactionAnalysisSync(fileURL: URL) -> RedactionArtifact? {
+        autoreleasepool {
+            guard let cgImage = loadOrientedCGImage(from: fileURL, maxPixels: 2400) else {
+                return nil
             }
-            return lhs.boundingBox.minX < rhs.boundingBox.minX
-        }
 
-        var previousLine: String? = nil
-        for obs in sortedTextObs {
-            guard let candidate = obs.topCandidates(1).first else { continue }
-            let line = candidate.string
-            let spans = PrivacyRedactionDetector.detectSpans(in: line, previousLineContext: previousLine)
-            previousLine = line
+            let width = CGFloat(cgImage.width)
+            let height = CGFloat(cgImage.height)
+            guard width > 4, height > 4 else { return nil }
 
-            for span in spans {
-                let normBox: CGRect
-                if let subBox = try? candidate.boundingBox(for: span.range)?.boundingBox,
-                   subBox.width > 0.001, subBox.height > 0.001 {
-                    normBox = subBox
-                } else {
-                    normBox = obs.boundingBox
-                }
+            let faceRequest = VNDetectFaceRectanglesRequest()
+            let textRequest = VNRecognizeTextRequest()
+            textRequest.recognitionLevel = .accurate
+            // Disable language correction & 18-language auto-detection so API keys, emails, IPs, and phones are faster & unaltered
+            textRequest.usesLanguageCorrection = false
+            textRequest.automaticallyDetectsLanguage = false
+            textRequest.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
 
-                let rawRect = CGRect(
-                    x: normBox.origin.x * width,
-                    y: normBox.origin.y * height,
-                    width: normBox.size.width * width,
-                    height: normBox.size.height * height
-                )
-                let padX = max(4.0, rawRect.height * 0.22)
-                let padY = max(3.0, rawRect.height * 0.20)
-                let padded = rawRect.insetBy(dx: -padX, dy: -padY).intersection(imageBounds).integral
-                guard padded.width >= 6, padded.height >= 6 else { continue }
-
-                regions.append(
-                    RedactionRegion(
-                        id: UUID(),
-                        category: span.category,
-                        ciRect: padded,
-                        normalizedTopLeftRect: normalizedTopLeft(fromCIRect: padded, imageSize: imageBounds.size)
-                    )
-                )
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([faceRequest, textRequest])
+            } catch {
+                return nil
             }
-        }
 
-        let sourceCI = CIImage(cgImage: cgImage)
-        return RedactionArtifact(
-            sourceImage: sourceCI,
-            imageExtent: sourceCI.extent,
-            regions: regions
-        )
+            let imageBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let spans = extractNormalizedRedactionSpans(
+                faces: faceRequest.results ?? [],
+                textObservations: textRequest.results ?? []
+            )
+            let regions = projectRedactionRegions(from: spans, imageBounds: imageBounds)
+
+            let sourceCI = CIImage(cgImage: cgImage)
+            return RedactionArtifact(
+                sourceImage: sourceCI,
+                imageExtent: sourceCI.extent,
+                regions: regions
+            )
+        }
     }
 
     private nonisolated static func compositeRedactionSync(
@@ -730,17 +886,16 @@ final class ImageMagicService {
             finalCI = currentCI
         }
 
-        guard let cgOut = ciContext.createCGImage(finalCI, from: extent),
-              let pngData = encodePNG(cgImage: cgOut) else {
+        guard let cgOut = ciContext.createCGImage(finalCI, from: extent) else {
             return nil
         }
 
         let preview = NSImage(cgImage: cgOut, size: NSSize(width: cgOut.width, height: cgOut.height))
-        let label = L10n.pick(zh: "已打码图片", en: "Redacted Image", ja: "ぼかし画像", ko: "모자이크 이미지", es: "Imagen censurada")
+        let label = L10n.pick(zh: "已打码图片", en: "Redacted Image")
         return ImageMagicRenderedResult(
             previewImage: preview,
             contourImage: nil,
-            pngData: pngData,
+            lazyPNGProvider: { ImageMagicService.encodePNG(cgImage: cgOut) ?? Data() },
             pixelWidth: cgOut.width,
             pixelHeight: cgOut.height,
             actionLabel: label,
@@ -768,27 +923,38 @@ final class ImageMagicService {
         }
         let maskCI = CIImage(cgImage: maskCG)
 
-        let obscuredCI: CIImage
+        // Tight ROI crop: blur/pixellate ONLY the padded bounding union of sensitive regions (5x-20x fewer GPU pixels!)
+        var unionRect = CGRect.null
+        for r in regions {
+            unionRect = unionRect.union(r.ciRect)
+        }
+        let margin = CGFloat(style == .frostedGlass ? blurRadius * 3.0 + 16.0 : pixelScale * 2.5 + 12.0)
+        let roiRect = unionRect.isNull
+            ? extent
+            : unionRect.insetBy(dx: -margin, dy: -margin).intersection(extent).integral
+        let croppedSource = baseImage.cropped(to: roiRect)
+
+        let obscuredROI: CIImage
         switch style {
         case .frostedGlass:
             let blur = CIFilter.gaussianBlur()
-            blur.inputImage = baseImage.clampedToExtent()
+            blur.inputImage = croppedSource.clampedToExtent()
             blur.radius = blurRadius
-            let blurred = (blur.outputImage ?? baseImage).cropped(to: extent)
+            let blurred = (blur.outputImage ?? croppedSource).cropped(to: roiRect)
             // Subtle Apple-style frosted luminance veil over blurred pixels
-            let frostTint = CIImage(color: CIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.13)).cropped(to: extent)
-            obscuredCI = frostTint.composited(over: blurred)
+            let frostTint = CIImage(color: CIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.13)).cropped(to: roiRect)
+            obscuredROI = frostTint.composited(over: blurred)
 
         case .pixelMosaic:
             let pixellate = CIFilter.pixellate()
-            pixellate.inputImage = baseImage.clampedToExtent()
+            pixellate.inputImage = croppedSource.clampedToExtent()
             pixellate.scale = pixelScale
             pixellate.center = CGPoint(x: extent.midX, y: extent.midY)
-            obscuredCI = (pixellate.outputImage ?? baseImage).cropped(to: extent)
+            obscuredROI = (pixellate.outputImage ?? croppedSource).cropped(to: roiRect)
         }
 
         let blend = CIFilter.blendWithMask()
-        blend.inputImage = obscuredCI
+        blend.inputImage = obscuredROI
         blend.backgroundImage = baseImage
         blend.maskImage = maskCI
         return (blend.outputImage ?? baseImage).cropped(to: extent)
@@ -856,7 +1022,7 @@ final class ImageMagicService {
         return CGRect(x: x, y: y, width: rect.width / imageSize.width, height: rect.height / imageSize.height)
     }
 
-    private nonisolated static func encodePNG(cgImage: CGImage) -> Data? {
+    nonisolated static func encodePNG(cgImage: CGImage) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
             return nil

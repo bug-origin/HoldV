@@ -22,16 +22,75 @@ enum PanelDismissStyle {
 /// Active Vision Magic Wand result displayed in Quick Peek so pressing `Return` pastes the cutout/sticker/redacted PNG directly.
 struct ActiveImageMagicOverride {
     let itemID: UUID
-    let pngData: Data
+    private let pngDataProvider: @Sendable () -> Data
     let actionLabel: String
     let toastSymbol: String
     let desktopPrefix: String
+
+    var pngData: Data {
+        pngDataProvider()
+    }
+
+    init(
+        itemID: UUID,
+        pngData: Data,
+        actionLabel: String,
+        toastSymbol: String,
+        desktopPrefix: String
+    ) {
+        self.itemID = itemID
+        self.pngDataProvider = { pngData }
+        self.actionLabel = actionLabel
+        self.toastSymbol = toastSymbol
+        self.desktopPrefix = desktopPrefix
+    }
+
+    init(
+        itemID: UUID,
+        pngDataProvider: @escaping @Sendable () -> Data,
+        actionLabel: String,
+        toastSymbol: String,
+        desktopPrefix: String
+    ) {
+        self.itemID = itemID
+        self.pngDataProvider = pngDataProvider
+        self.actionLabel = actionLabel
+        self.toastSymbol = toastSymbol
+        self.desktopPrefix = desktopPrefix
+    }
 }
 
-/// Active macOS on-device offline translation shown in Quick Peek so pressing `Return` pastes the translated text directly.
+/// Active macOS on-device offline translation preview shown in Quick Peek so pressing `Return` pastes it directly.
 struct ActiveTextTranslationOverride {
     let itemID: UUID
     let translatedText: String
+}
+
+/// Active inline ⌘D soft-delete countdown state for a list row, allowing effortless one-click cancellation.
+struct PendingRowDeletion: Equatable, Sendable {
+    enum Target: Equatable, Sendable {
+        case clipboardItem(UUID)
+    }
+
+    let id: UUID
+    let target: Target
+    let startedAt: Date
+    let duration: TimeInterval
+
+    static let defaultDuration: TimeInterval = 2.2
+}
+
+/// Off-main-thread storage maintenance so blob GC and disk size scans NEVER stall 120Hz UI frames.
+nonisolated private enum BackgroundStorageWorker {
+    @concurrent
+    static func collectGarbage(blobs: BlobStorage, keeping activeKeys: Set<String>) async {
+        blobs.collectGarbage(keeping: activeKeys)
+    }
+
+    @concurrent
+    static func totalBlobBytes(blobs: BlobStorage) async -> Int64 {
+        blobs.totalByteSize()
+    }
 }
 
 @Observable
@@ -46,26 +105,67 @@ final class AppState {
     var preferences: AppPreferences
     var allItems: [ClipboardItem] = []
 
-    /// Cached search results — ONLY recomputed when `allItems`, `searchQuery`, or display timestamp changes!
+    var activeCategory: CategoryFilter = .all {
+        didSet {
+            if oldValue != activeCategory {
+                cancelAllPendingDeletions()
+                hoveredRowID = nil
+                quickPeekCoalesceTask?.cancel()
+                quickPeekCoalesceTask = nil
+                pendingHoverPeekTargetID = nil
+                displayPageLimit = 30
+                rebuildSearchCache(preferFirstSelection: true)
+            }
+        }
+    }
+
+    /// Cached search results — ONLY recomputed when `allItems`, `activeCategory`, `searchQuery`, or display timestamp changes!
     /// Eliminates O(N²) re-searching during 120Hz hover & scrolling.
     private(set) var cachedMatches: [SearchMatch] = []
     private(set) var visibleRows: [RowViewModel] = []
     private(set) var totalMatchCount: Int = 0
     private(set) var hasMorePages: Bool = false
 
+    @ObservationIgnored private var searchIndex = ClipboardSearchIndex()
     @ObservationIgnored private var matchByID: [UUID: SearchMatch] = [:]
     @ObservationIgnored private var indexByID: [UUID: Int] = [:]
     @ObservationIgnored private var displayPageLimit: Int = 30
     @ObservationIgnored private var lastDisplayTimestamp: Date = .distantPast
     @ObservationIgnored private var itemsVersion: Int = 0
+    var currentItemsVersion: Int { itemsVersion }
     @ObservationIgnored private var lastRebuiltItemsVersion: Int = -1
+    @ObservationIgnored private var cachedBlobBytes: Int64 = 0
+
+    private enum SelectionChangeSource {
+        case programmatic
+        case keyboard
+        case hover
+    }
+
+    /// Deliberate hover dwell required before switching Quick Peek so gliding across list rows stays locked at 120Hz.
+    private static let hoverQuickPeekDebounceMs: Int = 120
+
+    @ObservationIgnored private var maintenanceTask: Task<Void, Never>?
+    @ObservationIgnored private var statsRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var quickPeekCoalesceTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingSelectionChangeSource: SelectionChangeSource = .programmatic
+    @ObservationIgnored private var pendingHoverPeekTargetID: UUID?
+    @ObservationIgnored private var lastSelectionChangedUptime: TimeInterval = 0
+    @ObservationIgnored private var scrollHoverSuppressUntil: TimeInterval = 0
+
+    /// Decoupled Quick Peek target ID: instant (0ms) on panel open / programmatic switches,
+    /// coalesced (45ms) during rapid keyboard repeat, and debounced (120ms) on mouse hover so
+    /// list hover tracking stays 120Hz with zero Quick Peek churn.
+    var quickPeekItemID: UUID?
+    /// Visual transition direction when switching Quick Peek items:
+    /// `+1` moving down the list, `-1` moving up the list, `0` neutral / panel open.
+    var quickPeekTransitionDirection: Int = 0
 
     var searchQuery: String = "" {
         didSet {
             if oldValue != searchQuery {
                 displayPageLimit = 30
                 rebuildSearchCache(preferFirstSelection: true)
-                onLayoutHeightMightChange?()
             }
         }
     }
@@ -73,21 +173,109 @@ final class AppState {
     var selectedItemID: UUID? {
         didSet {
             if oldValue != selectedItemID {
-                LiveTextSelectionBridge.shared.clear()
-                if activeImageMagicOverride?.itemID != selectedItemID {
-                    activeImageMagicOverride = nil
-                }
-                if activeTextTranslationOverride?.itemID != selectedItemID {
-                    activeTextTranslationOverride = nil
-                }
+                let source = pendingSelectionChangeSource
                 if isRepeatStripVisible,
                    let selected = selectedMatch?.item,
                    !canRepeatPaste(selected) {
                     isRepeatStripVisible = false
                 }
-                scheduleAutoPeekIfAppropriate()
+                syncQuickPeekTarget(to: selectedItemID, source: source)
+                if source != .hover {
+                    scheduleAutoPeekIfAppropriate()
+                }
             }
         }
+    }
+
+    private func applyQuickPeekTarget(_ targetID: UUID?) {
+        guard quickPeekItemID != targetID else { return }
+        if let oldID = quickPeekItemID,
+           let newID = targetID,
+           let oldIdx = indexByID[oldID],
+           let newIdx = indexByID[newID],
+           oldIdx != newIdx {
+            quickPeekTransitionDirection = (newIdx > oldIdx) ? 1 : -1
+        } else {
+            quickPeekTransitionDirection = 0
+        }
+        LiveTextSelectionBridge.shared.clear()
+        if inspectedSubfilePath != nil {
+            inspectedSubfilePath = nil
+        }
+        if pendingPDFWatermarkPath != nil {
+            pendingPDFWatermarkPath = nil
+        }
+        if activeImageMagicOverride?.itemID != targetID {
+            activeImageMagicOverride = nil
+        }
+        if activeTextTranslationOverride?.itemID != targetID {
+            activeTextTranslationOverride = nil
+        }
+        quickPeekItemID = targetID
+    }
+
+    private func syncQuickPeekTarget(to targetID: UUID?, source: SelectionChangeSource) {
+        quickPeekCoalesceTask?.cancel()
+        quickPeekCoalesceTask = nil
+        pendingHoverPeekTargetID = nil
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - lastSelectionChangedUptime
+        lastSelectionChangedUptime = now
+
+        guard let targetID else {
+            applyQuickPeekTarget(nil)
+            return
+        }
+
+        switch source {
+        case .programmatic:
+            applyQuickPeekTarget(targetID)
+
+        case .keyboard:
+            if !isQuickPeekVisible || elapsed > 0.14 {
+                applyQuickPeekTarget(targetID)
+                return
+            }
+            quickPeekCoalesceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(45))
+                guard let self, !Task.isCancelled else { return }
+                self.quickPeekCoalesceTask = nil
+                self.applyQuickPeekTarget(self.selectedItemID)
+            }
+
+        case .hover:
+            pendingHoverPeekTargetID = targetID
+            quickPeekCoalesceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(Self.hoverQuickPeekDebounceMs))
+                guard let self,
+                      !Task.isCancelled,
+                      self.isPanelOpen,
+                      self.hoveredRowID == targetID,
+                      self.selectedItemID == targetID else {
+                    return
+                }
+                self.quickPeekCoalesceTask = nil
+                self.pendingHoverPeekTargetID = nil
+                self.applyQuickPeekTarget(targetID)
+                self.scheduleAutoPeekIfAppropriate(forHoverSettle: true)
+            }
+        }
+    }
+
+    func flushQuickPeekTargetImmediately() {
+        quickPeekCoalesceTask?.cancel()
+        quickPeekCoalesceTask = nil
+        pendingHoverPeekTargetID = nil
+        applyQuickPeekTarget(selectedItemID)
+    }
+
+    var isActivelyScrolling: Bool {
+        ProcessInfo.processInfo.systemUptime < scrollHoverSuppressUntil
+    }
+
+    func notifyScrollWheelActivity() {
+        scrollHoverSuppressUntil = ProcessInfo.processInfo.systemUptime + 0.09
     }
 
     var isPanelOpen: Bool = false
@@ -110,13 +298,7 @@ final class AppState {
         }
     }
     /// Inline alias editor state (shows a single compact bottom whisper strip when renaming an item).
-    var editingAliasItem: ClipboardItem? {
-        didSet {
-            if (oldValue == nil) != (editingAliasItem == nil) {
-                onLayoutHeightMightChange?()
-            }
-        }
-    }
+    var editingAliasItem: ClipboardItem?
     var aliasDraftText: String = ""
     private(set) var contentIndexer: MediaContentIndexer?
     var isQuickPeekVisible: Bool = false {
@@ -130,19 +312,30 @@ final class AppState {
             }
         }
     }
-    var isPaused: Bool = false {
+    var isPaused: Bool = false
+    var isAccessibilityTrusted: Bool = AccessibilityService.isTrusted
+    var isCommandVInterceptorActive: Bool = false
+    var lastDeletedItem: ClipboardItem?
+    /// Inline single-line PDF diagonal watermark prompt hosted directly inside the Quick Peek preview card.
+    var pendingPDFWatermarkPath: String? = nil {
         didSet {
-            if oldValue != isPaused {
-                onLayoutHeightMightChange?()
+            if oldValue != pendingPDFWatermarkPath {
+                onPDFWatermarkPromptChanged?(pendingPDFWatermarkPath)
             }
         }
     }
-    var isAccessibilityTrusted: Bool = AccessibilityService.isTrusted
-    var isCommandVInterceptorActive: Bool = false
-    var lastDeletedItem: ClipboardItem? {
+    var pdfWatermarkDraftText: String = ""
+    var pdfWatermarkFocusTrigger: Int = 0
+    /// Active Level-2 drilled-down subfile path when inspecting a multi-file clipboard entry in Quick Peek.
+    var inspectedSubfilePath: String? = nil {
         didSet {
-            if (oldValue == nil) != (lastDeletedItem == nil) {
-                onLayoutHeightMightChange?()
+            if oldValue != inspectedSubfilePath {
+                LiveTextSelectionBridge.shared.clear()
+                if pendingPDFWatermarkPath != nil && pendingPDFWatermarkPath != inspectedSubfilePath {
+                    pendingPDFWatermarkPath = nil
+                }
+                activeImageMagicOverride = nil
+                activeTextTranslationOverride = nil
             }
         }
     }
@@ -154,15 +347,26 @@ final class AppState {
     var activeTextTranslationOverride: ActiveTextTranslationOverride? = nil
     /// Monotonic token incremented when Escape cancels an active Magic Wand or Translation preview back to original.
     var clearImageMagicToken: Int = 0
+    /// Multi-selected item IDs for batch merge / ZIP / PDF merge.
+    var multiSelectedIDs: Set<UUID> = []
     @ObservationIgnored private var imageMagicContextTask: Task<Void, Never>?
     var searchFocusTrigger: Int = 0
     var keyboardNavigationToken: Int = 0
     var languageRevision: Int = 0
-    var isPointerHoverArmed: Bool = false
+
+    /// Unified app-wide async background task manager (outlives floating panel lifecycle & drives Notch / HUD live progress).
+    let backgroundTasks = BackgroundTaskManager()
+
+    /// Rows currently counting down to deletion via ⌘D (supports concurrent multi-row arming & individual cancel).
+    var pendingDeletions: [UUID: PendingRowDeletion] = [:]
+    @ObservationIgnored private var pendingDeletionOrder: [UUID] = []
+    @ObservationIgnored private var pendingDeletionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var hydratedBodyCache: [UUID: ClipboardItem] = [:]
+    @ObservationIgnored var hoveredRowID: UUID? = nil
+    @ObservationIgnored var isPointerHoverArmed: Bool = false
 
     // Hooks wired by AppDelegate / FloatingPanelController
     var onDismissPanel: ((_ style: PanelDismissStyle, _ completion: (() -> Void)?) -> Void)?
-    var onLayoutHeightMightChange: (() -> Void)?
     var onQuickPeekChanged: ((Bool) -> Void)?
     var onRepeatPanelChanged: ((Bool) -> Void)?
     var onClassifyDropPoint: ((NSPoint) -> PanelDropRegion)?
@@ -173,7 +377,9 @@ final class AppState {
     var onNewCapturePulse: (() -> Void)?
     var onItemCaptured: ((ClipboardItem) -> Void)?
     var onNotchIslandPreferenceChanged: ((Bool) -> Void)?
+    var onPDFWatermarkPromptChanged: ((String?) -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onOpenSettingsSection: ((SettingsSection) -> Void)?
     var onOpenUpdateWindow: (() -> Void)?
     var onPresentAccessibilityGuide: (() -> Void)?
     var onPresentQuickGuide: (() -> Void)?
@@ -184,6 +390,8 @@ final class AppState {
     private var undoExpirationTask: Task<Void, Never>?
     private var autoPeekTask: Task<Void, Never>?
     private var accessibilityWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var idleMemoryTrimTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init(
         repository: ClipboardRepository,
@@ -196,11 +404,39 @@ final class AppState {
         self.updateService = UpdateService(preferencesStore: preferencesStore)
         self.preferences = preferencesStore.load()
         self.repeatRecommender = preferencesStore.loadRepeatRecommender()
+        installMemoryPressureHandler()
         L10n.setPreference(self.preferences.language)
+        self.preferencesStore.syncAppAppleLanguages(for: self.preferences.language)
+        ScreenSharingStealthCoordinator.shared.setGlobalStealthEnabled(self.preferences.hideFromScreenSharing)
         self.contentIndexer = MediaContentIndexer { [weak self] result in
             self?.applyIndexedContent(result)
         }
-        reloadFromStore()
+        reloadFromStore(refreshDiskStatsSync: false)
+        refreshStorageStatsAsync()
+    }
+
+    var isNotchIslandEffectivelyEnabled: Bool {
+        preferences.enableNotchIsland
+    }
+
+    var isMediaIndexingEffectivelyEnabled: Bool {
+        preferences.enableMediaContentIndexing
+    }
+
+    var effectiveMaxHistoryCount: Int {
+        preferences.maxHistoryCount
+    }
+
+    var effectiveRetentionDays: Int {
+        preferences.retentionDays
+    }
+
+    var effectiveMaxRepeatCount: Int {
+        RepeatPastePlan.maxRepeatCount
+    }
+
+    var unpinnedCount: Int {
+        allItems.reduce(0) { $0 + ($1.isPinned ? 0 : 1) }
     }
 
     var indexedMediaCount: Int {
@@ -218,6 +454,15 @@ final class AppState {
         )
     }
 
+    func openSettings(section: SettingsSection = .general) {
+        requestDismissPanel(.smooth)
+        if let onOpenSettingsSection {
+            onOpenSettingsSection(section)
+        } else {
+            onOpenSettings?()
+        }
+    }
+
     func reindexAllMediaContent() {
         contentIndexer?.stop()
         contentIndexer?.resetRetryCooldowns()
@@ -228,10 +473,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已开始后台重新索引图片、视频与文档",
-                    en: "Re-indexing images, videos, and documents in the background",
-                    ja: "画像・動画・書類の再インデックスを開始しました",
-                    ko: "이미지, 비디오, 문서 백그라운드 재인덱싱을 시작했습니다",
-                    es: "Reindexando imágenes, videos y documentos en segundo plano"
+                    en: "Re-indexing images, videos, and documents in the background"
                 ),
                 "sparkles"
             )
@@ -241,14 +483,48 @@ final class AppState {
     }
 
     func stopBackgroundServices() {
+        maintenanceTask?.cancel()
+        statsRefreshTask?.cancel()
+        idleMemoryTrimTask?.cancel()
+        idleMemoryTrimTask = nil
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         autoPasteService.cancelPendingRepeatPaste()
+        backgroundTasks.cancelAllAndCleanupImmediately()
         contentIndexer?.stop()
     }
 
+    private func installMemoryPressureHandler() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.handleMemoryPressure()
+            }
+        }
+        source.resume()
+        self.memoryPressureSource = source
+    }
+
+    private func handleMemoryPressure() {
+        hydratedBodyCache.removeAll(keepingCapacity: false)
+        ImageMagicService.shared.trimHeavyCaches()
+        TextPreviewCache.shared.clearCache()
+        if !isPanelOpen {
+            AssetCache.shared.clearImages()
+        }
+    }
+
+    private func scheduleIdleMemoryTrim() {
+        idleMemoryTrimTask?.cancel()
+        idleMemoryTrimTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, let self, !self.isPanelOpen else { return }
+            ImageMagicService.shared.trimHeavyCaches()
+            self.idleMemoryTrimTask = nil
+        }
+    }
+
     private func applyIndexedContent(_ result: IndexedContentResult) {
-        // When the backing file is temporarily unavailable (e.g. unmounted external drive)
-        // or Vision fails at runtime, do NOT overwrite existing metadata or bump `contentIndexVersion`.
-        // The indexer's session cooldown prevents tight retries while allowing clean recovery later.
         guard result.didAnalyzeSource else {
             return
         }
@@ -269,16 +545,61 @@ final class AppState {
         }
 
         guard let idx = allItems.firstIndex(where: { $0.id == result.itemID }) else { return }
-        allItems[idx].ocrText = result.ocrText
-        allItems[idx].visualTags = result.visualTags
-        allItems[idx].detectedQRPayload = result.qrPayload
-        allItems[idx].contentIndexedAt = now
-        allItems[idx].contentIndexVersion = ClipboardItem.currentContentIndexVersion
+        hydratedBodyCache.removeValue(forKey: result.itemID)
+        let ocrLimit = SQLiteStore.inlineOCRPreviewCharacterLimit
+        let ocrNeedsExternal = (result.ocrText?.count ?? 0) > ocrLimit
+        let previewOCR = result.ocrText.map { ocrNeedsExternal ? String($0.prefix(ocrLimit)) : $0 }
+        var updatedItem = allItems[idx]
+        updatedItem.ocrText = previewOCR
+        updatedItem.visualTags = result.visualTags
+        updatedItem.detectedQRPayload = result.qrPayload
+        updatedItem.contentIndexedAt = now
+        updatedItem.contentIndexVersion = ClipboardItem.currentContentIndexVersion
+        if ocrNeedsExternal && !updatedItem.hasExternalBody {
+            updatedItem = ClipboardItem(
+                id: updatedItem.id,
+                contentHash: updatedItem.contentHash,
+                kind: updatedItem.kind,
+                plainText: updatedItem.plainText,
+                title: updatedItem.title,
+                imageBlobKey: updatedItem.imageBlobKey,
+                thumbnailBlobKey: updatedItem.thumbnailBlobKey,
+                rtfBlobKey: updatedItem.rtfBlobKey,
+                htmlBlobKey: updatedItem.htmlBlobKey,
+                imageWidth: updatedItem.imageWidth,
+                imageHeight: updatedItem.imageHeight,
+                byteSize: updatedItem.byteSize,
+                filePaths: updatedItem.filePaths,
+                sourceAppBundleID: updatedItem.sourceAppBundleID,
+                sourceAppName: updatedItem.sourceAppName,
+                isPinned: updatedItem.isPinned,
+                useCount: updatedItem.useCount,
+                createdAt: updatedItem.createdAt,
+                updatedAt: updatedItem.updatedAt,
+                lastUsedAt: updatedItem.lastUsedAt,
+                ocrText: updatedItem.ocrText,
+                visualTags: updatedItem.visualTags,
+                contentIndexedAt: updatedItem.contentIndexedAt,
+                contentIndexVersion: updatedItem.contentIndexVersion,
+                customAlias: updatedItem.customAlias,
+                detectedQRPayload: updatedItem.detectedQRPayload,
+                isRemoteHandoff: updatedItem.isRemoteHandoff,
+                charCount: updatedItem.charCount,
+                lineCount: updatedItem.lineCount,
+                hasExternalBody: true
+            )
+        }
+        allItems[idx] = updatedItem
+        searchIndex.updateInPlace(allItems[idx])
+        itemsVersion &+= 1
+
+        // When panel is closed, skip UI cache mutations completely; `prepareForDisplay()` refreshes once on open.
+        guard isPanelOpen else { return }
 
         // Update cached search & Quick Peek silently without disturbing active browsing or scrolling
         if !searchQuery.isEmpty {
             rebuildSearchCache(preferFirstSelection: false)
-        } else if let matchIdx = cachedMatches.firstIndex(where: { $0.item.id == result.itemID }) {
+        } else if let matchIdx = indexByID[result.itemID], matchIdx < cachedMatches.count {
             let old = cachedMatches[matchIdx]
             let updatedMatch = SearchMatch(
                 item: allItems[idx],
@@ -310,6 +631,13 @@ final class AppState {
         return cachedMatches.first
     }
 
+    var quickPeekMatch: SearchMatch? {
+        if let id = quickPeekItemID, let exact = matchByID[id] {
+            return exact
+        }
+        return cachedMatches.first
+    }
+
     var selectedIndex: Int? {
         if let selectedItemID, let idx = indexByID[selectedItemID] {
             return idx
@@ -318,33 +646,16 @@ final class AppState {
     }
 
     var pinnedCount: Int {
-        allItems.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
+        storageStats.pinnedCount
     }
 
-    /// Computes exact compact glass popover height in O(1).
+    /// Fixed height shared by both the Main List Panel and Quick Peek Preview Panel so filtering
+    /// down to few/zero items never shrinks or jumps either window.
+    static let fixedPanelHeight: CGFloat = 376
+
+    /// Fixed card height for both Main List Panel and Quick Peek Preview Panel.
     var preferredPanelHeight: CGFloat {
-        let count = totalMatchCount
-        var height: CGFloat = 44
-        height += 10
-
-        if count == 0 {
-            height += 96
-        } else {
-            let visibleCount = min(count, 6)
-            height += CGFloat(visibleCount) * 46 + CGFloat(max(0, visibleCount - 1)) * 3
-            let hasPinnedDivider = searchQuery.isEmpty
-                && cachedMatches.first?.item.isPinned == true
-                && cachedMatches.prefix(visibleCount).contains(where: { !$0.item.isPinned })
-            if hasPinnedDivider {
-                height += 11
-            }
-        }
-
-        if isPaused { height += 32 }
-        if lastDeletedItem != nil { height += 34 }
-        if editingAliasItem != nil { height += 38 }
-
-        return min(max(height, 104), 446)
+        Self.fixedPanelHeight
     }
 
     /// Loads the next batch of rows seamlessly when the user scrolls near the bottom of a long list.
@@ -372,18 +683,182 @@ final class AppState {
         hasMorePages = displayPageLimit < cachedMatches.count
     }
 
-    // MARK: - Lifecycle & Persistence
+    // MARK: - Lazy External Body Hydration (SQLite v2 Cold/Hot Split)
 
-    func reloadFromStore() {
+    /// Returns a fully hydrated copy of `item` (loading full `plainText`/`ocrText` from `clipboard_bodies`
+    /// ONLY when `item.hasExternalBody == true`), backed by a small bounded RAM cache so active Quick Peek,
+    /// transforms, drag, and paste stay O(1) while idle RAM stays minimal.
+    func hydratedItem(for item: ClipboardItem) -> ClipboardItem {
+        guard item.hasExternalBody else { return item }
+        if let cached = hydratedBodyCache[item.id],
+           cached.contentHash == item.contentHash,
+           cached.updatedAt == item.updatedAt,
+           cached.contentIndexedAt == item.contentIndexedAt {
+            return cached
+        }
+        let full = repository.hydrateItem(item)
+        if hydratedBodyCache.count >= 24 {
+            hydratedBodyCache.removeAll(keepingCapacity: true)
+        }
+        hydratedBodyCache[item.id] = full
+        return full
+    }
+
+    private func compactForHotList(_ item: ClipboardItem) -> ClipboardItem {
+        let textLimit = SQLiteStore.inlinePreviewCharacterLimit
+        let ocrLimit = SQLiteStore.inlineOCRPreviewCharacterLimit
+        if !item.hasExternalBody && (item.plainText.count > textLimit || (item.ocrText?.count ?? 0) > ocrLimit) {
+            if hydratedBodyCache.count >= 24 {
+                hydratedBodyCache.removeAll(keepingCapacity: true)
+            }
+            hydratedBodyCache[item.id] = item
+            return item.withHotPreview(textLimit: textLimit, ocrLimit: ocrLimit)
+        }
+        if item.hasExternalBody {
+            hydratedBodyCache.removeValue(forKey: item.id)
+        }
+        return item
+    }
+
+    // MARK: - Lifecycle, Incremental Mutations & Async Storage Maintenance
+
+    func reloadFromStore(refreshDiskStatsSync: Bool = false) {
         do {
+            hydratedBodyCache.removeAll(keepingCapacity: true)
             allItems = try repository.fetchAll()
+            searchIndex.rebuild(from: allItems)
             itemsVersion &+= 1
-            storageStats = try repository.stats()
+            if refreshDiskStatsSync {
+                let fresh = try repository.stats()
+                cachedBlobBytes = fresh.blobsBytes
+                storageStats = fresh
+            } else {
+                updateLightweightStorageCounts()
+            }
             lastDisplayTimestamp = Date()
             rebuildSearchCache(preferFirstSelection: false)
-            onLayoutHeightMightChange?()
         } catch {
             logger.error("Failed to fetch clipboard history: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Computes exact disk usage (`blobs/` + SQLite) asynchronously off `@MainActor`.
+    func refreshStorageStatsAsync() {
+        statsRefreshTask?.cancel()
+        let blobs = repository.blobs
+        statsRefreshTask = Task(priority: .utility) { [weak self] in
+            let blobBytes = await BackgroundStorageWorker.totalBlobBytes(blobs: blobs)
+            guard !Task.isCancelled, let self else { return }
+            self.cachedBlobBytes = blobBytes
+            if let fresh = try? self.repository.stats(blobBytes: blobBytes) {
+                self.storageStats = fresh
+            } else {
+                self.updateLightweightStorageCounts()
+            }
+        }
+    }
+
+    private func updateLightweightStorageCounts() {
+        var pinned = 0
+        for item in allItems {
+            if item.isPinned { pinned += 1 }
+            else { break }
+        }
+        storageStats = StorageStats(
+            totalCount: allItems.count,
+            pinnedCount: pinned,
+            databaseBytes: storageStats.databaseBytes,
+            blobsBytes: cachedBlobBytes
+        )
+    }
+
+    private func scheduleBackgroundMaintenanceAndStats() {
+        maintenanceTask?.cancel()
+        let blobs = repository.blobs
+        maintenanceTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled, let self else { return }
+            let keepKeys = (try? self.repository.activeAndProtectedBlobKeys()) ?? []
+            guard !Task.isCancelled else { return }
+            await BackgroundStorageWorker.collectGarbage(blobs: blobs, keeping: keepKeys)
+            let blobBytes = await BackgroundStorageWorker.totalBlobBytes(blobs: blobs)
+            guard !Task.isCancelled else { return }
+            self.cachedBlobBytes = blobBytes
+            if let fresh = try? self.repository.stats(blobBytes: blobBytes) {
+                self.storageStats = fresh
+            }
+        }
+    }
+
+    private func applyUpsertedItemInMemory(_ rawItem: ClipboardItem, enforceRetentionCap: Bool) {
+        let item = compactForHotList(rawItem)
+        if let existingIdx = allItems.firstIndex(where: { $0.id == item.id }) {
+            allItems.remove(at: existingIdx)
+        }
+        var lo = 0
+        var hi = allItems.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            let existing = allItems[mid]
+            let comesBefore: Bool = (item.isPinned != existing.isPinned)
+                ? (item.isPinned && !existing.isPinned)
+                : (item.updatedAt > existing.updatedAt)
+            if comesBefore { hi = mid } else { lo = mid + 1 }
+        }
+        allItems.insert(item, at: lo)
+
+        if enforceRetentionCap {
+            let maxUnpinned = effectiveMaxHistoryCount
+            if maxUnpinned > 0 {
+                var pinnedCount = 0
+                for candidate in allItems {
+                    if candidate.isPinned { pinnedCount += 1 } else { break }
+                }
+                let allowedTotal = pinnedCount + maxUnpinned
+                if allItems.count > allowedTotal {
+                    for idx in allowedTotal..<allItems.count {
+                        searchIndex.remove(id: allItems[idx].id)
+                    }
+                    allItems.removeSubrange(allowedTotal..<allItems.count)
+                }
+            }
+        }
+
+        searchIndex.upsert(item)
+        itemsVersion &+= 1
+        updateLightweightStorageCounts()
+
+        if isPanelOpen {
+            lastDisplayTimestamp = Date()
+            rebuildSearchCache(preferFirstSelection: false)
+        }
+    }
+
+    private func applyInPlaceItemUpdate(_ rawUpdated: ClipboardItem) {
+        let updated = compactForHotList(rawUpdated)
+        if let idx = allItems.firstIndex(where: { $0.id == updated.id }) {
+            allItems[idx] = updated
+        } else {
+            applyUpsertedItemInMemory(updated, enforceRetentionCap: false)
+            return
+        }
+        searchIndex.updateInPlace(updated)
+        itemsVersion &+= 1
+        if isPanelOpen {
+            lastDisplayTimestamp = Date()
+            rebuildSearchCache(preferFirstSelection: false)
+        }
+    }
+
+    private func applyRemovedItemInMemory(id: UUID) {
+        hydratedBodyCache.removeValue(forKey: id)
+        allItems.removeAll { $0.id == id }
+        searchIndex.remove(id: id)
+        itemsVersion &+= 1
+        updateLightweightStorageCounts()
+        if isPanelOpen {
+            lastDisplayTimestamp = Date()
+            rebuildSearchCache(preferFirstSelection: false)
         }
     }
 
@@ -405,7 +880,8 @@ final class AppState {
     }
 
     private func prewarmTopItemPreview() {
-        guard let firstItem = cachedMatches.first?.item else { return }
+        guard let rawFirst = cachedMatches.first?.item else { return }
+        let firstItem = hydratedItem(for: rawFirst)
         let blobs = repository.blobs
         let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         Task(priority: .userInitiated) {
@@ -426,6 +902,9 @@ final class AppState {
         autoPasteService.cancelPendingRepeatPaste()
         isAccessibilityTrusted = AccessibilityService.isTrusted
         isPanelOpen = true
+        idleMemoryTrimTask?.cancel()
+        idleMemoryTrimTask = nil
+        contentIndexer?.setPausedForInteractiveUI(true)
         isCyclingWithModifier = false
         isDraggingRow = false
         pendingRepeatCount = 1
@@ -433,16 +912,32 @@ final class AppState {
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
+        cancelAllPendingDeletions()
+        hoveredRowID = nil
+        pendingPDFWatermarkPath = nil
+        pdfWatermarkDraftText = ""
+        inspectedSubfilePath = nil
         activeImageMagicOverride = nil
         activeTextTranslationOverride = nil
+        multiSelectedIDs.removeAll()
         LiveTextSelectionBridge.shared.clear()
+        quickPeekCoalesceTask?.cancel()
+        quickPeekCoalesceTask = nil
+        pendingHoverPeekTargetID = nil
+        quickPeekTransitionDirection = 0
+        scrollHoverSuppressUntil = 0
         cancelAutoPeek()
         isQuickPeekVisible = false
         isPointerHoverArmed = false
         displayPageLimit = 30
 
         let now = Date()
+        let wasNonDefaultCategory = activeCategory != .all
+        if wasNonDefaultCategory {
+            activeCategory = .all
+        }
         let cacheFresh = searchQuery.isEmpty
+            && !wasNonDefaultCategory
             && lastRebuiltItemsVersion == itemsVersion
             && now.timeIntervalSince(lastDisplayTimestamp) < 20
             && !visibleRows.isEmpty
@@ -455,20 +950,19 @@ final class AppState {
             rebuildSearchCache(preferFirstSelection: true)
         }
 
-        // Set selection quietly and kick off top-item preview pre-decode immediately at t=0ms
-        // so Window 2 already has decoded content in RAM when it glides out ~70ms later.
         selectedItemID = cachedMatches.first?.item.id
+        flushQuickPeekTargetImmediately()
         searchFocusTrigger &+= 1
         prewarmTopItemPreview()
         scheduleAutoPeekIfAppropriate(initialOpen: true)
 
-        // Pre-warm app icons asynchronously (NEVER blocks Frame 0)
         let bundleIDs = visibleRows.prefix(20).compactMap(\.item.sourceAppBundleID)
         AssetCache.shared.prewarmAppIconsAsync(for: bundleIDs)
     }
 
     func handlePanelDidClose() {
         isPanelOpen = false
+        contentIndexer?.setPausedForInteractiveUI(false)
         isCyclingWithModifier = false
         isDraggingRow = false
         pendingRepeatCount = 1
@@ -476,32 +970,42 @@ final class AppState {
         isRepeatStripVisible = false
         editingAliasItem = nil
         aliasDraftText = ""
+        cancelAllPendingDeletions()
+        hoveredRowID = nil
+        pendingPDFWatermarkPath = nil
+        pdfWatermarkDraftText = ""
+        inspectedSubfilePath = nil
         activeImageMagicOverride = nil
         activeTextTranslationOverride = nil
+        multiSelectedIDs.removeAll()
         LiveTextSelectionBridge.shared.clear()
+        quickPeekCoalesceTask?.cancel()
+        quickPeekCoalesceTask = nil
+        pendingHoverPeekTargetID = nil
+        quickPeekTransitionDirection = 0
+        scrollHoverSuppressUntil = 0
         cancelAutoPeek()
         MiniAudioPlayer.shared.stop()
         InlineVideoPlayerController.shared.stop()
         isQuickPeekVisible = false
+        hydratedBodyCache.removeAll(keepingCapacity: false)
+        scheduleIdleMemoryTrim()
     }
 
     func toggleQuickPeek() {
         guard selectedMatch != nil else { return }
         cancelAutoPeek()
+        flushQuickPeekTargetImmediately()
         isQuickPeekVisible.toggle()
         Haptics.tap(enabled: preferences.playHapticFeedback)
     }
 
     func refreshAccessibilityStatus() {
         let trusted = AccessibilityService.isTrusted
-        let changed = (trusted != isAccessibilityTrusted)
         isAccessibilityTrusted = trusted
         if !trusted {
             onAccessibilityRevoked?()
             return
-        }
-        if changed {
-            onLayoutHeightMightChange?()
         }
         onCommandVConfigOrTrustChanged?()
     }
@@ -553,7 +1057,6 @@ final class AppState {
     func handleAccessibilityGranted() {
         isAccessibilityTrusted = true
         onCommandVConfigOrTrustChanged?()
-        onLayoutHeightMightChange?()
     }
 
     func handleCapturedEvent(_ event: CapturedClipboardEvent) {
@@ -563,22 +1066,36 @@ final class AppState {
                 event.payload,
                 sourceAppBundleID: event.sourceAppBundleID,
                 sourceAppName: event.sourceAppName,
-                preferences: preferences
+                preferences: preferences,
+                maxHistoryCountOverride: preferences.maxHistoryCount,
+                deferGarbageCollection: true,
+                isRemoteHandoff: event.isRemoteHandoff
             )
-            if saved != nil {
-                reloadFromStore()
-                if let saved {
+            if let saved {
+                applyUpsertedItemInMemory(saved, enforceRetentionCap: true)
+                scheduleBackgroundMaintenanceAndStats()
+
+                QuickAnalysisCache.shared.prewarmForCapture(saved, maskSensitive: preferences.maskSensitiveTokens)
+                if isMediaIndexingEffectivelyEnabled {
                     contentIndexer?.enqueueImmediate(
                         saved,
                         blobs: repository.blobs,
-                        enabled: preferences.enableMediaContentIndexing
+                        enabled: true
                     )
                 }
                 if preferences.showMenuBarCapturePulse {
                     onNewCapturePulse?()
                 }
-                if let saved, preferences.enableNotchIsland {
+                if isNotchIslandEffectivelyEnabled {
                     onItemCaptured?(saved)
+                } else if saved.isRemoteHandoff {
+                    onShowToast?(
+                        L10n.pick(
+                            zh: "iPhone 接力已同步 · \(saved.title.prefix(18))",
+                            en: "iPhone Handoff · \(saved.title.prefix(18))"
+                        ),
+                        "iphone.radiowaves.left.and.right"
+                    )
                 }
             }
         } catch {
@@ -586,7 +1103,29 @@ final class AppState {
         }
     }
 
+    /// Promotes an actively previewed item to the very front of the background Vision pre-detection queue
+    /// if it hasn't been stamped with the latest capability tags yet.
+    func prioritizeContentIndexing(for item: ClipboardItem) {
+        guard isMediaIndexingEffectivelyEnabled, item.needsContentIndexing else { return }
+        contentIndexer?.enqueueImmediate(item, blobs: repository.blobs, enabled: true)
+    }
+
     // MARK: - Navigation (O(1))
+
+    func selectCategory(_ category: CategoryFilter, haptic: Bool = false) {
+        guard category != activeCategory else { return }
+        activeCategory = category
+        if haptic {
+            Haptics.tap(enabled: preferences.playHapticFeedback)
+        }
+    }
+
+    func cycleCategory(delta: Int) {
+        let all = CategoryFilter.allCases
+        guard let currentIdx = all.firstIndex(of: activeCategory) else { return }
+        let nextIdx = (currentIdx + delta + all.count) % all.count
+        selectCategory(all[nextIdx], haptic: true)
+    }
 
     func moveSelection(delta: Int, wrap: Bool = false) {
         guard !cachedMatches.isEmpty else {
@@ -594,7 +1133,7 @@ final class AppState {
             return
         }
         isPointerHoverArmed = false
-        let currentIdx = selectedIndex ?? 0
+        let currentIdx = selectedItemID.flatMap { indexByID[$0] } ?? 0
         let nextIdx: Int
         if wrap {
             nextIdx = (currentIdx + delta + cachedMatches.count) % cachedMatches.count
@@ -602,21 +1141,54 @@ final class AppState {
             nextIdx = min(max(currentIdx + delta, 0), cachedMatches.count - 1)
         }
 
-        // Expand visible page cleanly if keyboard arrows walk past current page boundary
+        // Expand visible history page cleanly if keyboard arrows walk past current page boundary
         if nextIdx >= displayPageLimit {
             loadMoreVisibleRowsIfNeeded()
         }
 
         if nextIdx != currentIdx || selectedItemID == nil {
+            pendingSelectionChangeSource = .keyboard
             selectedItemID = cachedMatches[nextIdx].item.id
+            pendingSelectionChangeSource = .programmatic
             keyboardNavigationToken &+= 1
             Haptics.tap(enabled: preferences.playHapticFeedback)
         }
     }
 
+    func noteRowHoverChanged(id: UUID, isHovering: Bool) {
+        if isHovering {
+            hoveredRowID = id
+            selectByHover(id)
+        } else {
+            if hoveredRowID == id {
+                hoveredRowID = nil
+            }
+            if pendingHoverPeekTargetID == id {
+                quickPeekCoalesceTask?.cancel()
+                quickPeekCoalesceTask = nil
+                pendingHoverPeekTargetID = nil
+            }
+        }
+    }
+
     func selectByHover(_ id: UUID) {
-        guard isPointerHoverArmed, selectedItemID != id else { return }
-        selectedItemID = id
+        guard isPointerHoverArmed, !isActivelyScrolling else { return }
+        if selectedItemID != id {
+            pendingSelectionChangeSource = .hover
+            selectedItemID = id
+            pendingSelectionChangeSource = .programmatic
+        } else if quickPeekItemID != id, pendingHoverPeekTargetID != id {
+            // Re-arm the 120ms hover preview debounce if the user re-entered the already-highlighted row
+            syncQuickPeekTarget(to: id, source: .hover)
+        }
+    }
+
+    /// Immediately highlights whichever row the cursor is already resting over the moment pointer hover arms.
+    func selectHoveredRowIfArmed() {
+        guard isPointerHoverArmed, !isActivelyScrolling else { return }
+        if let rowID = hoveredRowID {
+            selectByHover(rowID)
+        }
     }
 
     func handleRowDragBegan() {
@@ -637,8 +1209,9 @@ final class AppState {
 
         if completion.succeededNatively {
             do {
-                _ = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop)
-                reloadFromStore()
+                if let updated = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop) {
+                    applyUpsertedItemInMemory(updated, enforceRetentionCap: false)
+                }
             } catch {
                 logger.error("Failed to mark dragged item used: \(error.localizedDescription, privacy: .public)")
             }
@@ -666,8 +1239,7 @@ final class AppState {
 
         // 3. Visual-drag-to-paste for text items: looks like native drag-and-drop on screen,
         //    and on release directly hides HoldV, clicks the exact drop coordinate to focus the
-        //    target `<input>`, and inserts the text via pasteboard + Cmd+V (100% reliable across
-        //    every browser, Electron, WeChat, Terminal, and native macOS text field).
+        //    target `<input>`, and inserts the text via pasteboard + Cmd+V.
         guard completion.isVisualTextDrag,
               AccessibilityService.isTrusted else {
             return
@@ -683,8 +1255,9 @@ final class AppState {
         let focusSettleMs = needsAppActivation ? 115 : 65
 
         do {
-            _ = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop)
-            reloadFromStore()
+            if let updated = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop) {
+                applyUpsertedItemInMemory(updated, enforceRetentionCap: false)
+            }
         } catch {
             logger.error("Failed to mark dragged item used: \(error.localizedDescription, privacy: .public)")
         }
@@ -696,8 +1269,9 @@ final class AppState {
                 AutoPasteService.postLeftClick(at: cgPoint)
                 try? await Task.sleep(for: .milliseconds(focusSettleMs))
                 guard let self else { return }
+                let hydrated = self.hydratedItem(for: item)
                 let wrote = self.autoPasteService.writeToPasteboard(
-                    item: item,
+                    item: hydrated,
                     blobs: self.repository.blobs,
                     asPlainText: asPlainText
                 )
@@ -741,10 +1315,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "此格式连续粘贴需开启「选中后自动粘贴」",
-                    en: "Repeat paste for this format requires Auto-Paste on Select",
-                    ja: "この形式の連続ペーストには「選択時に自動ペースト」が必要です",
-                    ko: "이 형식의 연속 붙여넣기에는 '선택 시 자동 붙여넣기'가 필요합니다",
-                    es: "El pegado repetido de este formato requiere pegado automático"
+                    en: "Repeat paste for this format requires Auto-Paste on Select"
                 ),
                 "info.circle"
             )
@@ -767,10 +1338,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "此格式连续粘贴需开启「选中后自动粘贴」",
-                    en: "Repeat paste for this format requires Auto-Paste on Select",
-                    ja: "この形式の連続ペーストには「選択時に自動ペースト」が必要です",
-                    ko: "이 형식의 연속 붙여넣기에는 '선택 시 자동 붙여넣기'가 필요합니다",
-                    es: "El pegado repetido de este formato requiere pegado automático"
+                    en: "Repeat paste for this format requires Auto-Paste on Select"
                 ),
                 "info.circle"
             )
@@ -834,19 +1402,17 @@ final class AppState {
         aliasDraftText = ""
 
         do {
-            _ = try repository.updateAlias(id: target.id, alias: draft.isEmpty ? nil : draft)
-            reloadFromStore()
+            if let updated = try repository.updateAlias(id: target.id, alias: draft.isEmpty ? nil : draft) {
+                applyInPlaceItemUpdate(updated)
+            }
             selectedItemID = target.id
             Haptics.tap(enabled: preferences.playHapticFeedback)
             onShowToast?(
                 draft.isEmpty
-                    ? L10n.pick(zh: "已清除别名", en: "Alias cleared", ja: "エイリアスを削除しました", ko: "별칭을 지웠습니다", es: "Alias borrado")
+                    ? L10n.pick(zh: "已清除别名", en: "Alias cleared")
                     : L10n.pick(
                         zh: "已设别名「\(draft)」",
-                        en: "Alias set to \"\(draft)\"",
-                        ja: "エイリアスを「\(draft)」に設定しました",
-                        ko: "별칭을 '\(draft)'(으)로 설정했습니다",
-                        es: "Alias establecido: «\(draft)»"
+                        en: "Alias set to \"\(draft)\""
                     ),
                 "tag.fill"
             )
@@ -872,7 +1438,7 @@ final class AppState {
             blobs: repository.blobs
         ) else {
             onShowToast?(
-                L10n.pick(zh: "压缩图片失败", en: "Failed to compress image", ja: "画像の圧縮に失敗しました", ko: "이미지 압축 실패", es: "No se pudo comprimir la imagen"),
+                L10n.pick(zh: "压缩图片失败", en: "Failed to compress image"),
                 "exclamationmark.triangle"
             )
             return
@@ -888,10 +1454,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已压缩至 \(sizeStr) 并粘贴",
-                    en: "Compressed to \(sizeStr) & pasted",
-                    ja: "\(sizeStr) に圧縮してペーストしました",
-                    ko: "\(sizeStr)로 압축하여 붙여넣었습니다",
-                    es: "Comprimido a \(sizeStr) y pegado"
+                    en: "Compressed to \(sizeStr) & pasted"
                 ),
                 "arrow.down.right.and.arrow.up.left"
             )
@@ -900,10 +1463,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已压缩至 \(sizeStr) 并复制",
-                    en: "Compressed to \(sizeStr) & copied",
-                    ja: "\(sizeStr) に圧縮してコピーしました",
-                    ko: "\(sizeStr)로 압축하여 복사했습니다",
-                    es: "Comprimido a \(sizeStr) y copiado"
+                    en: "Compressed to \(sizeStr) & copied"
                 ),
                 "checkmark.circle.fill"
             )
@@ -913,7 +1473,7 @@ final class AppState {
     func saveImageToDesktop(_ item: ClipboardItem) {
         guard let url = autoPasteService.saveImageToDesktop(item: item, blobs: repository.blobs) else {
             onShowToast?(
-                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image"),
                 "exclamationmark.triangle"
             )
             return
@@ -922,10 +1482,7 @@ final class AppState {
         onShowToast?(
             L10n.pick(
                 zh: "已保存到桌面：\(url.lastPathComponent)",
-                en: "Saved to Desktop: \(url.lastPathComponent)",
-                ja: "デスクトップに保存：\(url.lastPathComponent)",
-                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
-                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+                en: "Saved to Desktop: \(url.lastPathComponent)"
             ),
             "square.and.arrow.down"
         )
@@ -940,7 +1497,7 @@ final class AppState {
         }
         guard autoPasteService.writeImageDataToPasteboard(data, isSVG: isSVG) else {
             onShowToast?(
-                L10n.pick(zh: "图片转换失败", en: "Image conversion failed", ja: "画像の変換に失敗しました", ko: "이미지 변환 실패", es: "Error al convertir la imagen"),
+                L10n.pick(zh: "图片转换失败", en: "Image conversion failed"),
                 "exclamationmark.triangle"
             )
             return
@@ -955,10 +1512,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已转为图片并粘贴",
-                    en: "Converted to image & pasted",
-                    ja: "画像に変換してペーストしました",
-                    ko: "이미지로 변환하여 붙여넣었습니다",
-                    es: "Convertido a imagen y pegado"
+                    en: "Converted to image & pasted"
                 ),
                 "photo.badge.checkmark"
             )
@@ -967,10 +1521,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已复制为图片（\(label)）",
-                    en: "Copied as image (\(label))",
-                    ja: "画像としてコピーしました（\(label)）",
-                    ko: "이미지로 복사됨 (\(label))",
-                    es: "Copiado como imagen (\(label))"
+                    en: "Copied as image (\(label))"
                 ),
                 "photo.badge.checkmark"
             )
@@ -985,7 +1536,7 @@ final class AppState {
             suggestedExtension: fileExtension
         ) else {
             onShowToast?(
-                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image"),
                 "exclamationmark.triangle"
             )
             return
@@ -994,10 +1545,7 @@ final class AppState {
         onShowToast?(
             L10n.pick(
                 zh: "已保存到桌面：\(url.lastPathComponent)",
-                en: "Saved to Desktop: \(url.lastPathComponent)",
-                ja: "デスクトップに保存：\(url.lastPathComponent)",
-                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
-                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+                en: "Saved to Desktop: \(url.lastPathComponent)"
             ),
             "square.and.arrow.down"
         )
@@ -1009,10 +1557,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "图片过大或无法编码为 Base64（上限 2.5 MB）",
-                    en: "Image too large or unreadable for Base64 (2.5 MB max)",
-                    ja: "画像が大きすぎるため Base64 化できません（上限 2.5 MB）",
-                    ko: "이미지가 너무 크거나 Base64로 인코딩할 수 없습니다 (최대 2.5 MB)",
-                    es: "Imagen demasiado grande para Base64 (máx. 2.5 MB)"
+                    en: "Image too large or unreadable for Base64 (2.5 MB max)"
                 ),
                 "exclamationmark.triangle"
             )
@@ -1043,7 +1588,7 @@ final class AppState {
         }
         guard autoPasteService.writeImageDataToPasteboard(pngData, isSVG: false) else {
             onShowToast?(
-                L10n.pick(zh: "图片处理失败", en: "Image processing failed", ja: "画像の処理に失敗しました", ko: "이미지 처리 실패", es: "Error al procesar la imagen"),
+                L10n.pick(zh: "图片处理失败", en: "Image processing failed"),
                 "exclamationmark.triangle"
             )
             return
@@ -1058,10 +1603,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已粘贴\(label)",
-                    en: "Pasted \(label)",
-                    ja: "\(label)をペーストしました",
-                    ko: "\(label) 붙여넣기 완료",
-                    es: "Pegado: \(label)"
+                    en: "Pasted \(label)"
                 ),
                 symbol
             )
@@ -1070,10 +1612,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已复制\(label)",
-                    en: "Copied \(label)",
-                    ja: "\(label)をコピーしました",
-                    ko: "\(label) 복사됨",
-                    es: "Copiado: \(label)"
+                    en: "Copied \(label)"
                 ),
                 symbol
             )
@@ -1089,7 +1628,7 @@ final class AppState {
             prefix: prefix
         ) else {
             onShowToast?(
-                L10n.pick(zh: "保存图片失败", en: "Failed to save image", ja: "画像の保存に失敗しました", ko: "이미지 저장 실패", es: "No se pudo guardar la imagen"),
+                L10n.pick(zh: "保存图片失败", en: "Failed to save image"),
                 "exclamationmark.triangle"
             )
             return
@@ -1098,10 +1637,7 @@ final class AppState {
         onShowToast?(
             L10n.pick(
                 zh: "已保存到桌面：\(url.lastPathComponent)",
-                en: "Saved to Desktop: \(url.lastPathComponent)",
-                ja: "デスクトップに保存：\(url.lastPathComponent)",
-                ko: "데스크탑에 저장됨: \(url.lastPathComponent)",
-                es: "Guardado en el Escritorio: \(url.lastPathComponent)"
+                en: "Saved to Desktop: \(url.lastPathComponent)"
             ),
             "square.and.arrow.down"
         )
@@ -1121,86 +1657,305 @@ final class AppState {
         return nil
     }
 
-    /// One-click right-click action: offline foreground cutout (or die-cut white-border sticker) and immediate paste.
+    // MARK: - Unified Async Large-File Background Operations (Notch / HUD Live Activity)
+
+    static func archiveExtractDedupeKey(filePath: String) -> String {
+        "archive-extract:\(filePath)"
+    }
+
+    func fileByteSize(atPath path: String) -> Int64? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let num = attrs[.size] as? NSNumber else {
+            return nil
+        }
+        return max(0, num.int64Value)
+    }
+
+    /// Launches a panel-independent async archive extraction managed by `backgroundTasks`.
+    /// Large archives (>= 5 MB) surface live progress immediately in the Notch Island / Floating Activity HUD;
+    /// smaller archives promote automatically only if still running after 320 ms (zero flicker for tiny ZIPs).
+    @discardableResult
+    func startArchiveExtraction(
+        filePath: String,
+        estimatedUncompressedBytes: UInt64 = 0,
+        fileSizeBytes: Int64? = nil,
+        revealInFinderOnCompleteIfUnpromoted: Bool = false
+    ) -> UUID? {
+        let resolvedSize = fileSizeBytes ?? fileByteSize(atPath: filePath)
+        let fileName = URL(fileURLWithPath: filePath).lastPathComponent
+        let dedupeKey = Self.archiveExtractDedupeKey(filePath: filePath)
+
+        guard let registration = backgroundTasks.beginTask(
+            dedupeKey: dedupeKey,
+            kind: .archiveExtract,
+            title: fileName,
+            sourcePath: filePath,
+            fileSizeBytes: resolvedSize,
+            initialStatus: L10n.pick(zh: "准备解压…", en: "Preparing extraction…"),
+            initialProgress: 0.02,
+            canCancel: true
+        ) else {
+            return backgroundTasks.activeTask(forDedupeKey: dedupeKey)?.id
+        }
+
+        let taskID = registration.id
+        let token = registration.token
+        let manager = backgroundTasks
+
+        let swiftTask = Task { @MainActor [weak self] in
+            let outcome = await ArchiveInspectorService.extractArchive(
+                filePath: filePath,
+                estimatedUncompressedBytes: estimatedUncompressedBytes,
+                cancelToken: token,
+                onProgress: { progress, status in
+                    Task { @MainActor in
+                        manager.updateProgress(id: taskID, progress: progress, statusText: status)
+                    }
+                }
+            )
+            guard let self else { return }
+
+            switch outcome {
+            case .extracted(let destURL, let count, let fellBackToDownloads):
+                manager.recordExtractedDestination(destURL, forSourcePath: filePath)
+                let wasPromoted = manager.state.task(id: taskID)?.isPromotedToNotch ?? false
+                let summary: String = if fellBackToDownloads {
+                    L10n.pick(
+                        zh: "已解压到「下载」· \(destURL.lastPathComponent)",
+                        en: "Extracted to Downloads · \(destURL.lastPathComponent)"
+                    )
+                } else {
+                    L10n.pick(
+                        zh: "已解压 \(count) 项 · \(destURL.lastPathComponent)",
+                        en: "Extracted \(count) item(s) · \(destURL.lastPathComponent)"
+                    )
+                }
+                manager.complete(
+                    id: taskID,
+                    summary: summary,
+                    revealPath: destURL.path,
+                    promoteIfHidden: !self.isPanelOpen
+                )
+                Haptics.commit(enabled: self.preferences.playHapticFeedback)
+                if !wasPromoted {
+                    self.onShowToast?(summary, "archivebox.fill")
+                    if revealInFinderOnCompleteIfUnpromoted {
+                        NSWorkspace.shared.activateFileViewerSelecting([destURL])
+                    }
+                }
+
+            case .cancelled:
+                manager.cancel(id: taskID)
+
+            case .toolRequired(let hint):
+                manager.fail(
+                    id: taskID,
+                    reason: hint,
+                    fallbackOpenPath: filePath,
+                    promoteIfHidden: !self.isPanelOpen
+                )
+                if self.isPanelOpen {
+                    self.onShowToast?(hint, "exclamationmark.triangle")
+                }
+
+            case .failed(let reason):
+                manager.fail(
+                    id: taskID,
+                    reason: reason,
+                    fallbackOpenPath: filePath,
+                    promoteIfHidden: !self.isPanelOpen
+                )
+                if self.isPanelOpen {
+                    self.onShowToast?(reason, "exclamationmark.triangle")
+                }
+            }
+        }
+        backgroundTasks.attachSwiftTask(swiftTask, to: taskID)
+        return taskID
+    }
+
+    /// Smart delivery for async image renders:
+    /// - Fast render while panel is still open: immediate auto-paste (zero behavior regression).
+    /// - Heavy/slow render after the user moved on: copy cleanly to clipboard + Live Activity confirmation (never pastes into the wrong app!).
+    func deliverAsyncMagicImage(
+        taskID: UUID,
+        pngData: Data,
+        label: String,
+        symbol: String,
+        startedAt: Date
+    ) {
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let safeToAutoPaste = isPanelOpen && elapsed <= BackgroundTaskPolicy.safeAutoPasteMaxElapsedSeconds
+
+        if safeToAutoPaste {
+            backgroundTasks.complete(
+                id: taskID,
+                summary: L10n.pick(zh: "已完成\(label)", en: "\(label) ready"),
+                promoteIfHidden: false
+            )
+            pasteMagicImage(pngData: pngData, label: label, symbol: symbol)
+            return
+        }
+
+        guard autoPasteService.writeImageDataToPasteboard(pngData, isSVG: false) else {
+            backgroundTasks.fail(
+                id: taskID,
+                reason: L10n.pick(zh: "写入剪贴板失败", en: "Failed to write image to clipboard"),
+                promoteIfHidden: true
+            )
+            return
+        }
+        onAcknowledgeSelfWrite?()
+        Haptics.commit(enabled: preferences.playHapticFeedback)
+        let summary = L10n.pick(
+            zh: "已复制\(label)，按 ⌘V 粘贴",
+            en: "Copied \(label) — press ⌘V"
+        )
+        backgroundTasks.complete(
+            id: taskID,
+            summary: summary,
+            promoteIfHidden: true
+        )
+    }
+
+    /// One-click right-click action: offline foreground cutout (or die-cut white-border sticker) and smart async delivery.
     func magicCutoutAndPaste(_ item: ClipboardItem, stickerBorder: Bool) {
         guard let source = imageMagicSource(for: item) else { return }
+        let fileSize = fileByteSize(atPath: source.fileURL.path)
+        let title = stickerBorder
+            ? L10n.pick(zh: "生成贴纸", en: "Sticker Cutout")
+            : L10n.pick(zh: "智能抠图", en: "Subject Cutout")
+        let dedupeKey = "image-cutout:\(source.cacheKey):\(stickerBorder)"
+        guard let registration = backgroundTasks.beginTask(
+            dedupeKey: dedupeKey,
+            kind: .imageProcess,
+            title: title,
+            sourcePath: source.fileURL.path,
+            fileSizeBytes: fileSize,
+            initialStatus: L10n.pick(zh: "正在识别主体轮廓…", en: "Lifting foreground subject…"),
+            initialProgress: nil,
+            canCancel: true
+        ) else {
+            return
+        }
+        let taskID = registration.id
+        let token = registration.token
+        let startedAt = Date()
+        let manager = backgroundTasks
+
         imageMagicContextTask?.cancel()
-        imageMagicContextTask = Task { [weak self] in
+        let swiftTask = Task { @MainActor [weak self] in
             let outcome = await ImageMagicService.shared.extractSubjectLift(from: source)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, !token.isCancelled, let self else {
+                manager.cancel(id: taskID)
+                return
+            }
             switch outcome {
             case .ready(let artifact):
+                manager.updateProgress(id: taskID, progress: 0.72, statusText: L10n.pick(zh: "正在渲染透明 PNG…", en: "Rendering transparent PNG…"))
                 guard let rendered = await ImageMagicService.shared.renderSubjectCutout(
                     artifact: artifact,
                     stickerBorder: stickerBorder
-                ), !Task.isCancelled else {
-                    self.onShowToast?(
-                        L10n.pick(zh: "抠图渲染失败", en: "Cutout rendering failed", ja: "切り抜きに失敗しました", ko: "누끼 생성 실패", es: "Error al recortar"),
-                        "exclamationmark.triangle"
-                    )
+                ), !Task.isCancelled, !token.isCancelled else {
+                    if token.isCancelled || Task.isCancelled {
+                        manager.cancel(id: taskID)
+                    } else {
+                        let msg = L10n.pick(zh: "抠图渲染失败", en: "Cutout rendering failed")
+                        manager.fail(id: taskID, reason: msg, promoteIfHidden: !self.isPanelOpen)
+                        if self.isPanelOpen { self.onShowToast?(msg, "exclamationmark.triangle") }
+                    }
                     return
                 }
-                self.pasteMagicImage(
+                self.deliverAsyncMagicImage(
+                    taskID: taskID,
                     pngData: rendered.pngData,
                     label: rendered.actionLabel,
-                    symbol: stickerBorder ? "face.smiling" : "sparkles"
+                    symbol: stickerBorder ? "face.smiling" : "sparkles",
+                    startedAt: startedAt
                 )
             case .noSubjectFound:
-                self.onShowToast?(
-                    L10n.pick(zh: "未在图中识别到可分离的主体", en: "No foreground subject detected", ja: "切り抜き対象が見つかりませんでした", ko: "분리할 피사체를 찾지 못했습니다", es: "No se detectó ningún sujeto"),
-                    "sparkles"
-                )
+                let msg = L10n.pick(zh: "未在图中识别到可分离的主体", en: "No foreground subject detected")
+                manager.fail(id: taskID, reason: msg, promoteIfHidden: !self.isPanelOpen)
+                if self.isPanelOpen { self.onShowToast?(msg, "sparkles") }
             case .failed:
-                self.onShowToast?(
-                    L10n.pick(zh: "无法处理此图片", en: "Could not process image", ja: "画像を処理できませんでした", ko: "이미지를 처리할 수 없습니다", es: "No se pudo procesar la imagen"),
-                    "exclamationmark.triangle"
-                )
+                let msg = L10n.pick(zh: "无法处理此图片", en: "Could not process image")
+                manager.fail(id: taskID, reason: msg, promoteIfHidden: !self.isPanelOpen)
+                if self.isPanelOpen { self.onShowToast?(msg, "exclamationmark.triangle") }
             }
         }
+        imageMagicContextTask = swiftTask
+        backgroundTasks.attachSwiftTask(swiftTask, to: taskID)
     }
 
-    /// One-click right-click action: offline face + sensitive text smart frosted redaction and immediate paste.
+    /// One-click right-click action: offline face + sensitive text smart frosted redaction and smart async delivery.
     func magicRedactAndPaste(_ item: ClipboardItem, style: RedactionStyle = .frostedGlass) {
         guard let source = imageMagicSource(for: item) else { return }
+        let fileSize = fileByteSize(atPath: source.fileURL.path)
+        let dedupeKey = "image-redact:\(source.cacheKey):\(style.rawValue)"
+        guard let registration = backgroundTasks.beginTask(
+            dedupeKey: dedupeKey,
+            kind: .imageProcess,
+            title: L10n.pick(zh: "隐私智能打码", en: "Smart Privacy Redact"),
+            sourcePath: source.fileURL.path,
+            fileSizeBytes: fileSize,
+            initialStatus: L10n.pick(zh: "正在检测人脸与敏感字段…", en: "Scanning faces & sensitive text…"),
+            initialProgress: nil,
+            canCancel: true
+        ) else {
+            return
+        }
+        let taskID = registration.id
+        let token = registration.token
+        let startedAt = Date()
+        let manager = backgroundTasks
+
         imageMagicContextTask?.cancel()
-        imageMagicContextTask = Task { [weak self] in
+        let swiftTask = Task { @MainActor [weak self] in
             let artifact = await ImageMagicService.shared.analyzeRedaction(from: source)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, !token.isCancelled, let self else {
+                manager.cancel(id: taskID)
+                return
+            }
             guard let artifact else {
-                self.onShowToast?(
-                    L10n.pick(zh: "无法分析此图片", en: "Could not analyze image", ja: "画像を解析できませんでした", ko: "이미지를 분석할 수 없습니다", es: "No se pudo analizar la imagen"),
-                    "exclamationmark.triangle"
-                )
+                let msg = L10n.pick(zh: "无法分析此图片", en: "Could not analyze image")
+                manager.fail(id: taskID, reason: msg, promoteIfHidden: !self.isPanelOpen)
+                if self.isPanelOpen { self.onShowToast?(msg, "exclamationmark.triangle") }
                 return
             }
             guard !artifact.regions.isEmpty else {
-                self.onShowToast?(
-                    L10n.pick(zh: "未检测到人脸或敏感信息", en: "No faces or sensitive text found", ja: "顔や機密情報は検出されませんでした", ko: "얼굴 또는 민감한 정보가 감지되지 않음", es: "No se detectaron rostros ni datos sensibles"),
-                    "checkmark.shield"
-                )
+                let msg = L10n.pick(zh: "未检测到人脸或敏感信息", en: "No faces or sensitive text found")
+                manager.complete(id: taskID, summary: msg, promoteIfHidden: !self.isPanelOpen)
+                if self.isPanelOpen { self.onShowToast?(msg, "checkmark.shield") }
                 return
             }
+            manager.updateProgress(id: taskID, progress: 0.72, statusText: L10n.pick(zh: "正在生成隐私打码图像…", en: "Rendering redacted image…"))
             guard let rendered = await ImageMagicService.shared.renderRedactedImage(
                 artifact: artifact,
                 style: style,
                 includeFaces: true,
                 includeText: true
-            ), !Task.isCancelled else {
+            ), !Task.isCancelled, !token.isCancelled else {
+                manager.cancel(id: taskID)
                 return
             }
             let summary = ImageMagicService.summaryText(for: artifact.regions, includeFaces: true, includeText: true)
-            self.pasteMagicImage(
+            self.deliverAsyncMagicImage(
+                taskID: taskID,
                 pngData: rendered.pngData,
                 label: "\(rendered.actionLabel)（\(summary)）",
-                symbol: "eye.slash.fill"
+                symbol: "eye.slash.fill",
+                startedAt: startedAt
             )
         }
+        imageMagicContextTask = swiftTask
+        backgroundTasks.attachSwiftTask(swiftTask, to: taskID)
     }
 
     // MARK: - Paste & Item Actions
 
     func commitSelection(mode: PasteMode, repeatCount: Int? = nil) {
-        guard let item = selectedMatch?.item else { return }
+        guard let baseItem = selectedMatch?.item else { return }
+        let item = activeInspectedSubfileItem(for: baseItem) ?? baseItem
         if mode == .original,
            repeatCount == nil,
            !isRepeatStripVisible,
@@ -1216,7 +1971,7 @@ final class AppState {
            trans.itemID == item.id {
             pasteCustomText(
                 trans.translatedText,
-                label: L10n.pick(zh: "离线译文", en: "Translation", ja: "翻訳結果", ko: "번역 결과", es: "Traducción")
+                label: L10n.pick(zh: "译文", en: "Translation")
             )
             return
         }
@@ -1229,7 +1984,7 @@ final class AppState {
         commit(item: cachedMatches[index].item, mode: plainText ? .plainText : .original)
     }
 
-    func commit(item: ClipboardItem, mode: PasteMode, repeatCount: Int? = nil) {
+    func commit(item rawItem: ClipboardItem, mode: PasteMode, repeatCount: Int? = nil) {
         // HoldV requires Accessibility permission; if revoked at runtime, immediately return to setup.
         guard AccessibilityService.isTrusted else {
             requestDismissPanel(.immediate)
@@ -1237,6 +1992,7 @@ final class AppState {
             return
         }
 
+        let item = hydratedItem(for: rawItem)
         let defaultCount = isRepeatStripVisible ? effectiveRepeatStripCount : pendingRepeatCount
         let requestedCount = min(max(repeatCount ?? defaultCount, 1), RepeatPastePlan.maxRepeatCount)
         let shouldWritePlainText = (mode == .plainText)
@@ -1269,10 +2025,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "内容文件已不可用",
-                    en: "Item file is no longer available",
-                    ja: "ファイルが見つかりません",
-                    ko: "항목 파일을 더 이상 사용할 수 없습니다",
-                    es: "El archivo ya no está disponible"
+                    en: "Item file is no longer available"
                 ),
                 "exclamationmark.triangle"
             )
@@ -1284,56 +2037,55 @@ final class AppState {
         }
 
         onAcknowledgeSelfWrite?()
-
-        do {
-            _ = try repository.markUsed(id: item.id, moveToTop: preferences.moveUsedItemToTop)
-            reloadFromStore()
-        } catch {
-            logger.error("Failed to mark item used: \(error.localizedDescription, privacy: .public)")
-        }
-
         Haptics.commit(enabled: preferences.playHapticFeedback)
+
+        let itemIDToMarkUsed = item.id
+        let moveUsedToTop = preferences.moveUsedItemToTop
+        let recordUsageAfterCommit: () -> Void = { [weak self] in
+            guard let self else { return }
+            do {
+                if let updated = try self.repository.markUsed(id: itemIDToMarkUsed, moveToTop: moveUsedToTop) {
+                    self.applyUpsertedItemInMemory(updated, enforceRetentionCap: false)
+                }
+            } catch {
+                self.logger.error("Failed to mark item used: \(error.localizedDescription, privacy: .public)")
+            }
+        }
 
         if plan.syntheticPasteCount > 0 {
             let syntheticCount = plan.syntheticPasteCount
+            // Dismiss & dispatch ⌘V immediately; defer SQLite `markUsed` until after paste triggers so commit feels instantaneous!
             requestDismissPanel(.fastCommit) { [weak self] in
-                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 20, repeatCount: syntheticCount)
+                self?.autoPasteService.sendCommandV(afterDelayMilliseconds: 12, repeatCount: syntheticCount)
+                recordUsageAfterCommit()
             }
             if syntheticCount > 1 {
                 onShowToast?(
                     L10n.pick(
                         zh: "正在连续粘贴 \(syntheticCount) 次",
-                        en: "Pasting \(syntheticCount)× in a row",
-                        ja: "\(syntheticCount) 回連続ペースト中",
-                        ko: "\(syntheticCount)회 연속 붙여넣는 중",
-                        es: "Pegando \(syntheticCount) veces seguidas"
+                        en: "Pasting \(syntheticCount)× in a row"
                     ),
                     "repeat"
                 )
             }
         } else {
             requestDismissPanel(.smooth)
+            recordUsageAfterCommit()
             let msg: String
             if plan.deliveredCopies > 1 {
                 msg = L10n.pick(
                     zh: "已复制 \(plan.deliveredCopies) 份到剪贴板",
-                    en: "Copied \(plan.deliveredCopies) copies to clipboard",
-                    ja: "クリップボードに \(plan.deliveredCopies) 件コピーしました",
-                    ko: "클립보드에 \(plan.deliveredCopies)개 복사됨",
-                    es: "Se copiaron \(plan.deliveredCopies) copias al portapapeles"
+                    en: "Copied \(plan.deliveredCopies) copies to clipboard"
                 )
             } else if plan.downgradedFromRepeat {
                 msg = L10n.pick(
                     zh: "已复制 1 份（此格式连贴需开启「选中后自动粘贴」）",
-                    en: "Copied 1 copy (repeat paste for this format requires Auto-Paste)",
-                    ja: "1 件コピーしました（連続ペーストには自動ペーストが必要です）",
-                    ko: "1개 복사됨 (이 형식의 연속 붙여넣기는 자동 붙여넣기 필요)",
-                    es: "Se copió 1 copia (el pegado repetido requiere pegado automático)"
+                    en: "Copied 1 copy (repeat paste for this format requires Auto-Paste)"
                 )
             } else {
                 msg = shouldWritePlainText
-                    ? L10n.pick(zh: "已复制纯文本", en: "Copied plain text", ja: "プレーンテキストをコピーしました", ko: "일반 텍스트로 복사됨", es: "Texto sin formato copiado")
-                    : L10n.pick(zh: "已复制到剪贴板", en: "Copied to clipboard", ja: "クリップボードにコピーしました", ko: "클립보드에 복사됨", es: "Copiado al portapapeles")
+                    ? L10n.pick(zh: "已复制纯文本", en: "Copied plain text")
+                    : L10n.pick(zh: "已复制到剪贴板", en: "Copied to clipboard")
             }
             onShowToast?(msg, "checkmark.circle.fill")
         }
@@ -1346,12 +2098,20 @@ final class AppState {
         onShowToast?(
             L10n.pick(
                 zh: "已复制 \(label)",
-                en: "Copied \(label)",
-                ja: "\(label)をコピーしました",
-                ko: "\(label) 복사됨",
-                es: "Copiado: \(label)"
+                en: "Copied \(label)"
             ),
             "checkmark.circle.fill"
+        )
+    }
+
+    func copyCustomText(_ text: String, label: String) {
+        guard !text.isEmpty else { return }
+        autoPasteService.writeRawString(text)
+        onAcknowledgeSelfWrite?()
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        onShowToast?(
+            L10n.pick(zh: "已复制 · \(label)", en: "Copied · \(label)"),
+            "doc.on.doc"
         )
     }
 
@@ -1374,10 +2134,7 @@ final class AppState {
             onShowToast?(
                 L10n.pick(
                     zh: "已复制 \(label)",
-                    en: "Copied \(label)",
-                    ja: "\(label)をコピーしました",
-                    ko: "\(label) 복사됨",
-                    es: "Copiado: \(label)"
+                    en: "Copied \(label)"
                 ),
                 "checkmark.circle.fill"
             )
@@ -1392,7 +2149,7 @@ final class AppState {
     func togglePin(_ item: ClipboardItem) {
         do {
             if let updated = try repository.togglePin(id: item.id) {
-                reloadFromStore()
+                applyUpsertedItemInMemory(updated, enforceRetentionCap: false)
                 selectedItemID = updated.id
                 Haptics.tap(enabled: preferences.playHapticFeedback)
             }
@@ -1401,12 +2158,105 @@ final class AppState {
         }
     }
 
+    // MARK: - ⌘D Inline Rose-Coral Countdown Delete (Reversible & Multi-Row Safe)
+
+    func togglePendingDeleteForHoveredOrSelected() {
+        let candidateID = (isPointerHoverArmed ? hoveredRowID : nil)
+            ?? selectedItemID
+            ?? cachedMatches.first?.item.id
+        guard let targetID = candidateID else { return }
+
+        if pendingDeletions[targetID] != nil {
+            cancelPendingDeletion(id: targetID)
+            return
+        }
+
+        if cachedMatches.contains(where: { $0.item.id == targetID }) {
+            armPendingDeletion(id: targetID, target: .clipboardItem(targetID))
+        }
+    }
+
+    private func armPendingDeletion(id: UUID, target: PendingRowDeletion.Target) {
+        pendingDeletionTasks[id]?.cancel()
+        let duration = PendingRowDeletion.defaultDuration
+        let state = PendingRowDeletion(
+            id: id,
+            target: target,
+            startedAt: Date(),
+            duration: duration
+        )
+        pendingDeletions[id] = state
+        pendingDeletionOrder.removeAll { $0 == id }
+        pendingDeletionOrder.append(id)
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+
+        let sleepMs = max(100, Int((duration * 1000.0).rounded()))
+        pendingDeletionTasks[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(sleepMs))
+            guard !Task.isCancelled, let self else { return }
+            self.commitPendingDeletion(id: id)
+        }
+    }
+
+    func cancelPendingDeletion(id: UUID, haptic: Bool = true) {
+        pendingDeletionTasks[id]?.cancel()
+        pendingDeletionTasks.removeValue(forKey: id)
+        let removed = pendingDeletions.removeValue(forKey: id) != nil
+        pendingDeletionOrder.removeAll { $0 == id }
+        if removed && haptic {
+            Haptics.tap(enabled: preferences.playHapticFeedback)
+        }
+    }
+
+    @discardableResult
+    func cancelMostRecentPendingDeletion() -> Bool {
+        while let latestID = pendingDeletionOrder.popLast() {
+            if pendingDeletions[latestID] != nil {
+                cancelPendingDeletion(id: latestID, haptic: true)
+                return true
+            }
+        }
+        if let fallbackID = pendingDeletions.keys.first {
+            cancelPendingDeletion(id: fallbackID, haptic: true)
+            return true
+        }
+        return false
+    }
+
+    func cancelAllPendingDeletions(haptic: Bool = false) {
+        let hadAny = !pendingDeletions.isEmpty
+        for task in pendingDeletionTasks.values {
+            task.cancel()
+        }
+        pendingDeletionTasks.removeAll()
+        pendingDeletions.removeAll()
+        pendingDeletionOrder.removeAll()
+        if hadAny && haptic {
+            Haptics.tap(enabled: preferences.playHapticFeedback)
+        }
+    }
+
+    private func commitPendingDeletion(id: UUID) {
+        pendingDeletionTasks.removeValue(forKey: id)
+        pendingDeletionOrder.removeAll { $0 == id }
+        guard let pending = pendingDeletions.removeValue(forKey: id) else { return }
+
+        switch pending.target {
+        case .clipboardItem(let itemID):
+            if let item = cachedMatches.first(where: { $0.item.id == itemID })?.item
+                ?? allItems.first(where: { $0.id == itemID }) {
+                delete(item, allowUndo: false)
+            }
+        }
+    }
+
     func deleteSelected() {
         guard let item = selectedMatch?.item else { return }
         delete(item)
     }
 
-    func delete(_ item: ClipboardItem) {
+    func delete(_ item: ClipboardItem, allowUndo: Bool = true) {
+        cancelPendingDeletion(id: item.id, haptic: false)
         let oldIndex = indexByID[item.id]
 
         do {
@@ -1415,8 +2265,15 @@ final class AppState {
                 repository.releaseProtectedUndoBlobs(for: superseded.id)
             }
             guard let deleted = try repository.delete(id: item.id) else { return }
-            lastDeletedItem = deleted
-            reloadFromStore()
+            if allowUndo {
+                lastDeletedItem = deleted
+            } else {
+                repository.releaseProtectedUndoBlobs(for: deleted.id)
+                undoExpirationTask?.cancel()
+                undoExpirationTask = nil
+                lastDeletedItem = nil
+            }
+            applyRemovedItemInMemory(id: deleted.id)
 
             if let oldIndex, !cachedMatches.isEmpty {
                 let targetIdx = min(oldIndex, cachedMatches.count - 1)
@@ -1431,7 +2288,9 @@ final class AppState {
             }
 
             Haptics.tap(enabled: preferences.playHapticFeedback)
-            scheduleUndoExpiration()
+            if allowUndo {
+                scheduleUndoExpiration()
+            }
         } catch {
             logger.error("Failed to delete item: \(error.localizedDescription, privacy: .public)")
         }
@@ -1444,7 +2303,7 @@ final class AppState {
         do {
             try repository.restore(item)
             lastDeletedItem = nil
-            reloadFromStore()
+            applyUpsertedItemInMemory(item, enforceRetentionCap: false)
             selectedItemID = item.id
             Haptics.commit(enabled: preferences.playHapticFeedback)
         } catch {
@@ -1460,14 +2319,13 @@ final class AppState {
             AssetCache.shared.clearImages()
             FilePreviewService.shared.clearCache()
             TextPreviewCache.shared.clearCache()
-            reloadFromStore()
+            QuickAnalysisCache.shared.clearAll()
+            reloadFromStore(refreshDiskStatsSync: false)
+            refreshStorageStatsAsync()
             onShowToast?(
                 L10n.pick(
                     zh: "已清空未置顶历史（置顶项已保留）",
-                    en: "Cleared unpinned history (pinned items kept)",
-                    ja: "ピン留め以外の履歴を削除しました（ピン留めは保持）",
-                    ko: "고정되지 않은 기록을 지웠습니다 (고정 항목 유지)",
-                    es: "Historial sin fijar borrado (fijados conservados)"
+                    en: "Cleared unpinned history (pinned items kept)"
                 ),
                 "trash"
             )
@@ -1477,8 +2335,41 @@ final class AppState {
     }
 
     func openSelectedExternal() {
-        guard let item = selectedMatch?.item else { return }
-        openExternal(item)
+        guard let baseItem = selectedMatch?.item else { return }
+        let target = activeInspectedSubfileItem(for: baseItem) ?? baseItem
+        openExternal(target)
+    }
+
+    /// Synthesizes a single-file `ClipboardItem` when the user has drilled into a specific subfile
+    /// inside a multi-file Quick Peek list so every preview stage, share orb,
+    /// and keyboard shortcut works identically to a standalone copied file.
+    func activeInspectedSubfileItem(for parent: ClipboardItem) -> ClipboardItem? {
+        guard parent.kind == .file,
+              parent.filePaths.count > 1,
+              let subPath = inspectedSubfilePath,
+              parent.filePaths.contains(subPath) else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: subPath)
+        let size = (try? FileManager.default.attributesOfItem(atPath: subPath)[.size] as? NSNumber)?.int64Value ?? 0
+        let digest = BlobStorage.sha256Hex("\(parent.id.uuidString)::\(subPath)")
+        let hexChars = Array(digest.prefix(32))
+        let uuidString = "\(String(hexChars[0..<8]))-\(String(hexChars[8..<12]))-\(String(hexChars[12..<16]))-\(String(hexChars[16..<20]))-\(String(hexChars[20..<32]))"
+        let stableID = UUID(uuidString: uuidString) ?? UUID()
+        return ClipboardItem(
+            id: stableID,
+            contentHash: "subfile:\(subPath)",
+            kind: .file,
+            plainText: subPath,
+            title: url.lastPathComponent,
+            byteSize: size,
+            filePaths: [subPath],
+            sourceAppBundleID: parent.sourceAppBundleID,
+            sourceAppName: parent.sourceAppName,
+            isPinned: parent.isPinned,
+            createdAt: parent.createdAt,
+            updatedAt: parent.updatedAt
+        )
     }
 
     func openExternal(_ item: ClipboardItem) {
@@ -1513,12 +2404,12 @@ final class AppState {
         Haptics.tap(enabled: preferences.playHapticFeedback)
         if isPaused {
             onShowToast?(
-                L10n.pick(zh: "已暂停剪贴板记录", en: "Clipboard recording paused", ja: "クリップボード記録を一時停止しました", ko: "클립보드 기록 일시 중지됨", es: "Registro del portapapeles pausado"),
+                L10n.pick(zh: "已暂停剪贴板记录", en: "Clipboard recording paused"),
                 "pause.circle.fill"
             )
         } else {
             onShowToast?(
-                L10n.pick(zh: "已恢复剪贴板记录", en: "Clipboard recording resumed", ja: "クリップボード記録を再開しました", ko: "클립보드 기록 재개됨", es: "Registro del portapapeles reanudado"),
+                L10n.pick(zh: "已恢复剪贴板记录", en: "Clipboard recording resumed"),
                 "play.circle.fill"
             )
         }
@@ -1529,8 +2420,8 @@ final class AppState {
         Haptics.tap(enabled: preferences.playHapticFeedback)
         onShowToast?(
             preferences.enableNotchIsland
-                ? L10n.pick(zh: "已开启刘海灵动岛剪贴板", en: "Notch Clipboard Island enabled", ja: "ノッチ・ダイナミックアイランドを有効にしました", ko: "노치 다이나믹 아일랜드 활성화됨", es: "Isla del notch activada")
-                : L10n.pick(zh: "已关闭刘海灵动岛剪贴板", en: "Notch Clipboard Island disabled", ja: "ノッチ・ダイナミックアイランドをオフにしました", ko: "노치 다이나믹 아일랜드 비활성화됨", es: "Isla del notch desactivada"),
+                ? L10n.pick(zh: "已开启刘海灵动岛剪贴板", en: "Notch Clipboard Island enabled")
+                : L10n.pick(zh: "已关闭刘海灵动岛剪贴板", en: "Notch Clipboard Island disabled"),
             "menubar.dock.rectangle"
         )
     }
@@ -1540,10 +2431,12 @@ final class AppState {
     func updatePreferences(_ mutate: (inout AppPreferences) -> Void) {
         let oldLanguage = preferences.language
         let oldCommandVMode = preferences.commandVMode
+        let oldCommandVLongPressMs = preferences.commandVLongPressMs
         let oldMax = preferences.maxHistoryCount
         let oldRetention = preferences.retentionDays
         let oldIndexing = preferences.enableMediaContentIndexing
         let oldMask = preferences.maskSensitiveTokens
+        let oldStealth = preferences.hideFromScreenSharing
         let oldNotch = preferences.enableNotchIsland
 
         mutate(&preferences)
@@ -1552,31 +2445,41 @@ final class AppState {
         let languageChanged = preferences.language != oldLanguage
         if languageChanged {
             L10n.setPreference(preferences.language)
+            preferencesStore.syncAppAppleLanguages(for: preferences.language)
             TextPreviewCache.shared.clearCache()
             FilePreviewService.shared.clearCache()
+            QuickAnalysisCache.shared.invalidateLanguageSensitiveCaches()
             itemsVersion &+= 1
             languageRevision &+= 1
             updateService.languageRevision &+= 1
         }
 
-        if preferences.commandVMode != oldCommandVMode {
+        if preferences.commandVMode != oldCommandVMode || preferences.commandVLongPressMs != oldCommandVLongPressMs {
             onCommandVConfigOrTrustChanged?()
         }
         if preferences.maxHistoryCount != oldMax || preferences.retentionDays != oldRetention {
-            try? repository.applyRetention(preferences: preferences)
-            reloadFromStore()
+            try? repository.applyRetention(
+                maxUnpinnedCount: preferences.maxHistoryCount,
+                retentionDays: preferences.retentionDays,
+                deferGarbageCollection: true
+            )
+            reloadFromStore(refreshDiskStatsSync: false)
+            scheduleBackgroundMaintenanceAndStats()
         } else if preferences.maskSensitiveTokens != oldMask || languageChanged {
             rebuildSearchCache(preferFirstSelection: false)
         }
         if preferences.enableMediaContentIndexing != oldIndexing {
-            if preferences.enableMediaContentIndexing {
+            if isMediaIndexingEffectivelyEnabled {
                 startBackgroundContentBackfill()
             } else {
                 contentIndexer?.stop()
             }
         }
         if preferences.enableNotchIsland != oldNotch {
-            onNotchIslandPreferenceChanged?(preferences.enableNotchIsland)
+            onNotchIslandPreferenceChanged?(isNotchIslandEffectivelyEnabled)
+        }
+        if preferences.hideFromScreenSharing != oldStealth {
+            ScreenSharingStealthCoordinator.shared.setGlobalStealthEnabled(preferences.hideFromScreenSharing)
         }
         if languageChanged {
             onLanguageChanged?()
@@ -1585,12 +2488,34 @@ final class AppState {
 
     // MARK: - Search & ViewModel Cache Builder
 
-    private func rebuildSearchCache(preferFirstSelection: Bool) {
-        let results = FuzzySearchEngine.search(
-            items: allItems,
-            query: searchQuery,
-            category: .all
+    /// Fast pre-indexed search exposed to companion views (e.g. Notch Island inline search)
+    /// so they share the exact same pre-lowercased `ClipboardSearchIndex` + Bloom filter + FTS5 deep body recall.
+    func searchItems(query: String, category: CategoryFilter = .all) -> [SearchMatch] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ftsIDs: Set<UUID> = trimmed.count >= 3
+            ? Set(repository.searchFTS(query: trimmed, limit: 200))
+            : []
+        return FuzzySearchEngine.search(
+            index: searchIndex,
+            query: query,
+            category: category,
+            ftsCandidateIDs: ftsIDs
         )
+    }
+
+    private func rebuildSearchCache(preferFirstSelection: Bool) {
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ftsCandidateIDs: Set<UUID> = trimmedQuery.count >= 3
+            ? Set(repository.searchFTS(query: trimmedQuery, limit: 250))
+            : []
+
+        let results = FuzzySearchEngine.search(
+            index: searchIndex,
+            query: searchQuery,
+            category: activeCategory,
+            ftsCandidateIDs: ftsCandidateIDs
+        )
+
         cachedMatches = results
         totalMatchCount = results.count
 
@@ -1621,7 +2546,7 @@ final class AppState {
         }
         visibleRows = rows
         hasMorePages = limit < results.count
-        if searchQuery.isEmpty {
+        if searchQuery.isEmpty && activeCategory == .all {
             lastRebuiltItemsVersion = itemsVersion
         }
 
@@ -1641,11 +2566,11 @@ final class AppState {
         }
     }
 
-    private func scheduleAutoPeekIfAppropriate(initialOpen: Bool = false) {
+    private func scheduleAutoPeekIfAppropriate(initialOpen: Bool = false, forHoverSettle: Bool = false) {
         cancelAutoPeek()
         guard isPanelOpen else { return }
 
-        guard let item = selectedMatch?.item else {
+        guard let item = quickPeekMatch?.item else {
             isQuickPeekVisible = false
             return
         }
@@ -1665,20 +2590,25 @@ final class AppState {
             return
         }
 
-        // Choreographed two-window entrance: Window 1 establishes at t=0ms, then Window 2 glides out
-        // cleanly from behind Window 1's edge ~70ms later (50ms under Reduce Motion).
+        if forHoverSettle {
+            isQuickPeekVisible = true
+            return
+        }
+
+        // Choreographed two-window entrance: Window 1 launches at t=0ms, then Window 2 glides out
+        // right on its momentum crest ~42ms later (30ms under Reduce Motion).
         let targetID = item.id
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let delayMs: Int = if initialOpen {
-            reduceMotion ? 50 : 70
+            reduceMotion ? 30 : 42
         } else {
-            75
+            65
         }
         autoPeekTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self,
                   self.isPanelOpen,
-                  self.selectedMatch?.item.id == targetID else {
+                  self.quickPeekMatch?.item.id == targetID else {
                 return
             }
             self.isQuickPeekVisible = true
@@ -1699,7 +2629,7 @@ final class AppState {
             selectedItemID = cachedMatches[0].item.id
             return
         }
-        if let selectedItemID, matchByID[selectedItemID] != nil {
+        if let selectedItemID, indexByID[selectedItemID] != nil {
             return
         }
         selectedItemID = cachedMatches[0].item.id
@@ -1712,8 +2642,60 @@ final class AppState {
             guard !Task.isCancelled, let self else { return }
             self.lastDeletedItem = nil
             self.repository.releaseProtectedUndoBlobs()
-            try? self.repository.collectGarbage()
-            self.reloadFromStore()
+            self.scheduleBackgroundMaintenanceAndStats()
         }
+    }
+
+    // MARK: - Native macOS Integrations (Stealth, Find Pasteboard, AirDrop)
+
+    func toggleScreenSharingStealth() {
+        updatePreferences { $0.hideFromScreenSharing.toggle() }
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        let enabled = preferences.hideFromScreenSharing
+        onShowToast?(
+            enabled
+                ? L10n.pick(zh: "投屏与录屏隐身已开启", en: "Hidden from screen sharing & recordings")
+                : L10n.pick(zh: "投屏与录屏隐身已关闭", en: "Visible in screen sharing & recordings"),
+            enabled ? "eye.slash.fill" : "eye.fill"
+        )
+    }
+
+    func writeItemToSystemFindPasteboard(_ rawItem: ClipboardItem) {
+        let candidate: String
+        if let textOverride = activeTextTranslationOverride, textOverride.itemID == rawItem.id {
+            candidate = textOverride.translatedText
+        } else {
+            candidate = hydratedItem(for: rawItem).plainText
+        }
+        guard SystemFindPasteboardService.write(candidate) else { return }
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        requestDismissPanel(.smooth)
+        onShowToast?(
+            L10n.pick(zh: "已设为全局查找词 · 按 ⌘G 即可搜索", en: "Loaded into System Find · Press ⌘G to search"),
+            "magnifyingglass"
+        )
+    }
+
+    func shareItemViaAirDrop(_ item: ClipboardItem) {
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        if !NativeSharingService.sendViaAirDrop(item: item, appState: self) {
+            NativeSharingService.presentSharePicker(for: item, appState: self)
+        }
+    }
+
+    func presentNativeSharePicker(
+        for item: ClipboardItem,
+        anchorView: NSView? = nil,
+        anchorRect: NSRect = .zero,
+        preferredEdge: NSRectEdge = .maxY
+    ) {
+        Haptics.tap(enabled: preferences.playHapticFeedback)
+        NativeSharingService.presentSharePicker(
+            for: item,
+            appState: self,
+            anchorView: anchorView,
+            anchorRect: anchorRect,
+            preferredEdge: preferredEdge
+        )
     }
 }

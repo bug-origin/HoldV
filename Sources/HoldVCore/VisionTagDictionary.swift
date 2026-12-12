@@ -88,7 +88,10 @@ public enum VisionTagDictionary {
     /// deduplicating synonyms of already-picked concepts and adapting to the active UI language.
     public static func displayTags(fromSearchableText raw: String?, limit: Int = 3) -> [String] {
         guard let raw, !raw.isEmpty else { return [] }
-        let tokens = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        let tokens = raw
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.hasPrefix(ImageCapabilityTag.tokenPrefix) }
         var picked: [String] = []
         var seen = Set<String>()
         var suppressedChineseAliases = Set<String>()

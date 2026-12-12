@@ -130,42 +130,27 @@ public enum GitHubUpdateParserError: Error, Equatable, LocalizedError, Sendable 
         case .invalidJSON:
             L10n.pick(
                 zh: "无法解析 GitHub 发布信息",
-                en: "Unable to parse GitHub release metadata",
-                ja: "GitHub リリース情報を解析できませんでした",
-                ko: "GitHub 릴리스 정보를 해석할 수 없습니다",
-                es: "No se pudo analizar la información de la versión de GitHub"
+                en: "Unable to parse GitHub release metadata"
             )
         case .draftOrPrereleaseSkipped:
             L10n.pick(
                 zh: "当前最新版本为预览版，已自动跳过",
-                en: "Latest release is a prerelease and was skipped",
-                ja: "最新バージョンはプレリリースのためスキップしました",
-                ko: "최신 버전이 프리릴리스여서 건너뛰었습니다",
-                es: "La versión más reciente es preliminar y se omitió"
+                en: "Latest release is a prerelease and was skipped"
             )
         case .invalidVersionTag(let tag):
             L10n.pick(
                 zh: "无法识别的版本号：\(tag)",
-                en: "Unrecognized version tag: \(tag)",
-                ja: "認識できないバージョン番号：\(tag)",
-                ko: "인식할 수 없는 버전 태그: \(tag)",
-                es: "Etiqueta de versión no reconocida: \(tag)"
+                en: "Unrecognized version tag: \(tag)"
             )
         case .missingDownloadAsset:
             L10n.pick(
                 zh: "该版本尚未附带 macOS 安装包（.zip）",
-                en: "This release does not include a macOS package (.zip)",
-                ja: "このリリースには macOS パッケージ（.zip）が含まれていません",
-                ko: "이 릴리스에 macOS 패키지(.zip)가 포함되어 있지 않습니다",
-                es: "Esta versión no incluye un paquete para macOS (.zip)"
+                en: "This release does not include a macOS package (.zip)"
             )
         case .untrustedDownloadURL:
             L10n.pick(
                 zh: "检测到非 GitHub 官方安全下载链接，已拒绝",
-                en: "Blocked an untrusted download URL outside GitHub",
-                ja: "GitHub 公式以外のダウンロード URL を検出しブロックしました",
-                ko: "신뢰할 수 없는 GitHub 외부 다운로드 URL을 차단했습니다",
-                es: "Se bloqueó un enlace de descarga no oficial fuera de GitHub"
+                en: "Blocked an untrusted download URL outside GitHub"
             )
         }
     }

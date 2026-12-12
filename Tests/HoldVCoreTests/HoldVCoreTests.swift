@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import HoldVCore
 import Foundation
 import ImageIO
@@ -1324,20 +1325,17 @@ struct GitHubUpdateEngineTests {
     }
 }
 
-@Suite("Localization (5 Languages + System Fallback)")
+@Suite("Localization (Bilingual Chinese/English + System Fallback)")
 struct LocalizationTests {
     @Test("Resolves macOS preferred languages in priority order and falls back to English", arguments: [
         (["zh-Hans-CN", "en-US"], ResolvedLanguage.zhHans),
         (["zh-Hant-TW"], ResolvedLanguage.zhHans),
         (["zh_HK"], ResolvedLanguage.zhHans),
         (["en-US", "zh-Hans-CN"], ResolvedLanguage.en),
-        (["ja-JP", "en-US"], ResolvedLanguage.ja),
-        (["ko-KR"], ResolvedLanguage.ko),
-        (["es-MX", "en-US"], ResolvedLanguage.es),
-        (["es-419"], ResolvedLanguage.es),
+        (["ja-JP", "en-US"], ResolvedLanguage.en),
+        (["ko-KR"], ResolvedLanguage.en),
+        (["es-MX", "zh-Hans-CN"], ResolvedLanguage.zhHans),
         (["fr-FR", "de-DE"], ResolvedLanguage.en),
-        (["fr-FR", "ja-JP"], ResolvedLanguage.ja),
-        (["de-DE", "ko-KR"], ResolvedLanguage.ko),
         ([], ResolvedLanguage.en)
     ])
     func resolvesSystemLanguage(preferred: [String], expected: ResolvedLanguage) {
@@ -1345,10 +1343,19 @@ struct LocalizationTests {
         #expect(AppLanguage.system.resolved(preferredLanguages: preferred) == expected)
     }
 
-    @Test("Round-trips explicit AppLanguage preferences cleanly and defaults missing key to .system")
+    @Test("Round-trips explicit AppLanguage preferences cleanly and falls back legacy languages to .system")
     func persistsLanguagePreference() throws {
         let legacy = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{}"#.utf8))
         #expect(legacy.language == .system)
+
+        // Legacy removed language codes must decode cleanly to .system without error
+        for legacyCode in ["ja", "ko", "es"] {
+            let decodedLegacy = try JSONDecoder().decode(
+                AppPreferences.self,
+                from: Data(#"{"language":"\#(legacyCode)"}"#.utf8)
+            )
+            #expect(decodedLegacy.language == .system)
+        }
 
         for lang in AppLanguage.allCases {
             var prefs = AppPreferences()
@@ -1359,8 +1366,8 @@ struct LocalizationTests {
         }
     }
 
-    @Test("Provides distinct non-empty localized copy across all 5 languages")
-    func rendersDistinctLocalizedCopyAcrossFiveLanguages() throws {
+    @Test("Provides distinct non-empty localized copy across Chinese and English")
+    func rendersDistinctLocalizedCopyBilingual() throws {
         var textLabels = Set<String>()
         var wordBadges = Set<String>()
         var justNowLabels = Set<String>()
@@ -1400,22 +1407,19 @@ struct LocalizationTests {
             }
         }
 
-        // Verify all 5 languages produce genuinely localized distinct copy (not stuck in one language)
-        #expect(textLabels.count == 5)
-        #expect(wordBadges.count == 5)
-        #expect(justNowLabels.count == 5)
-        #expect(transformTitles.count == 5)
-        #expect(errorDescriptions.count == 5)
+        // Verify both supported languages produce genuinely localized distinct copy
+        #expect(textLabels.count == 2)
+        #expect(wordBadges.count == 2)
+        #expect(justNowLabels.count == 2)
+        #expect(transformTitles.count == 2)
+        #expect(errorDescriptions.count == 2)
     }
 
-    @Test("Detects and masks OTP verification codes in Chinese, English, Japanese, Korean, and Spanish")
+    @Test("Detects and masks OTP verification codes in Chinese and English")
     func detectsMultilingualOTPCodes() throws {
         let samples: [(ResolvedLanguage, String, String)] = [
             (.zhHans, "您的验证码是 482910", "验证码"),
-            (.en, "Your verification code is 482910", "Verification Code"),
-            (.ja, "認証コードは 482910 です", "認証コード"),
-            (.ko, "인증번호는 482910 입니다", "인증번호"),
-            (.es, "Tu código de verificación es 482910", "Código de verificación")
+            (.en, "Your verification code is 482910", "Verification Code")
         ]
 
         for (lang, text, expectedLabel) in samples {
@@ -1445,9 +1449,6 @@ struct LocalizationTests {
         let keychain = IgnoredApp(bundleID: "com.apple.keychainaccess", displayName: "Keychain Access")
         #expect(L10n.withLanguage(.zhHans) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "钥匙串访问")
         #expect(L10n.withLanguage(.en) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "Keychain Access")
-        #expect(L10n.withLanguage(.ja) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "キーチェーンアクセス")
-        #expect(L10n.withLanguage(.ko) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "키체인 접근")
-        #expect(L10n.withLanguage(.es) { PrivacyPolicy.localizedDisplayName(for: keychain) } == "Acceso a Llaveros")
     }
 }
 
@@ -1837,5 +1838,510 @@ struct LiveSmartChipAndNotchTests {
         custom.enableNotchIsland = false
         let roundTripped = try JSONDecoder().decode(AppPreferences.self, from: try JSONEncoder().encode(custom))
         #expect(roundTripped.enableNotchIsland == false)
+    }
+}
+
+
+
+@Suite("Stealth Preferences, Office Document Parser, Multi-line Privacy & Archive Tree")
+struct OfficePrivacyArchiveTests {
+    @Test("AppPreferences decodes legacy JSON cleanly and round-trips screen sharing stealth preference")
+    func roundTripsScreenSharingStealthPreference() throws {
+        let legacyDecoded = try JSONDecoder().decode(AppPreferences.self, from: Data("{}".utf8))
+        #expect(legacyDecoded.hideFromScreenSharing == false)
+
+        var custom = AppPreferences()
+        custom.hideFromScreenSharing = true
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(AppPreferences.self, from: encoded)
+        #expect(decoded.hideFromScreenSharing == true)
+    }
+
+    private func writeStoredZip(entries: [(name: String, content: String)], extension ext: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("holdv-test-\(UUID().uuidString).\(ext)")
+
+        var data = Data()
+        var centralDir = Data()
+
+        func appendUInt16(_ buf: inout Data, _ v: UInt16) {
+            buf.append(UInt8(v & 0xFF))
+            buf.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendUInt32(_ buf: inout Data, _ v: UInt32) {
+            buf.append(UInt8(v & 0xFF))
+            buf.append(UInt8((v >> 8) & 0xFF))
+            buf.append(UInt8((v >> 16) & 0xFF))
+            buf.append(UInt8((v >> 24) & 0xFF))
+        }
+
+        for entry in entries {
+            let nameBytes = Data(entry.name.utf8)
+            let bodyBytes = Data(entry.content.utf8)
+            let localOffset = UInt32(data.count)
+
+            appendUInt32(&data, 0x04034b50)
+            appendUInt16(&data, 20)
+            appendUInt16(&data, 0)
+            appendUInt16(&data, 0)
+            appendUInt16(&data, 0)
+            appendUInt16(&data, 0)
+            appendUInt32(&data, 0)
+            appendUInt32(&data, UInt32(bodyBytes.count))
+            appendUInt32(&data, UInt32(bodyBytes.count))
+            appendUInt16(&data, UInt16(nameBytes.count))
+            appendUInt16(&data, 0)
+            data.append(nameBytes)
+            data.append(bodyBytes)
+
+            appendUInt32(&centralDir, 0x02014b50)
+            appendUInt16(&centralDir, 20)
+            appendUInt16(&centralDir, 20)
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt32(&centralDir, 0)
+            appendUInt32(&centralDir, UInt32(bodyBytes.count))
+            appendUInt32(&centralDir, UInt32(bodyBytes.count))
+            appendUInt16(&centralDir, UInt16(nameBytes.count))
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt16(&centralDir, 0)
+            appendUInt32(&centralDir, 0)
+            appendUInt32(&centralDir, localOffset)
+            centralDir.append(nameBytes)
+        }
+
+        let cdOffset = UInt32(data.count)
+        let cdSize = UInt32(centralDir.count)
+        data.append(centralDir)
+
+        appendUInt32(&data, 0x06054b50)
+        appendUInt16(&data, 0)
+        appendUInt16(&data, 0)
+        appendUInt16(&data, UInt16(entries.count))
+        appendUInt16(&data, UInt16(entries.count))
+        appendUInt32(&data, cdSize)
+        appendUInt32(&data, cdOffset)
+        appendUInt16(&data, 0)
+
+        try data.write(to: url)
+        return url
+    }
+
+    @Test("Parses DOCX headings, bullets, paragraphs, and tables cleanly")
+    func parsesDocxStructure() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Q4 Roadmap</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Ship native Office reader</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tr><w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Owner</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>DOCX</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>HoldV</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+          </w:body>
+        </w:document>
+        """
+        let url = try writeStoredZip(entries: [("word/document.xml", xml)], extension: "docx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let parsed = try #require(OfficeDocumentParser.parseDocx(url: url))
+        #expect(parsed.blocks.count == 3)
+        #expect(parsed.tableCount == 1)
+        #expect(parsed.plainText.contains("Q4 Roadmap"))
+        #expect(parsed.plainText.contains("Ship native Office reader"))
+        #expect(parsed.plainText.contains("DOCX\tHoldV"))
+    }
+
+    @Test("Parses XLSX worksheets with sheet names, shared strings, inline strings, and numeric cells")
+    func parsesXlsxWithNumbersAndMarkdownExport() throws {
+        let workbook = """
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="Sales Q4" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>
+        """
+        let rels = """
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>
+        """
+        let sst = """
+        <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <si><t>Region</t></si>
+          <si><t>Revenue</t></si>
+          <si><t>APAC</t></si>
+        </sst>
+        """
+        let sheet1 = """
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>Growth</t></is></c></row>
+            <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>18800</v></c><c r="C2" t="inlineStr"><is><t>+28%</t></is></c></row>
+          </sheetData>
+        </worksheet>
+        """
+        let url = try writeStoredZip(entries: [
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/sharedStrings.xml", sst),
+            ("xl/worksheets/sheet1.xml", sheet1)
+        ], extension: "xlsx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let book = try #require(OfficeDocumentParser.parseXlsx(url: url))
+        let sheet = try #require(book.sheets.first)
+        #expect(sheet.name == "Sales Q4")
+        #expect(sheet.headers == ["Region", "Revenue", "Growth"])
+        #expect(sheet.rows == [["APAC", "18800", "+28%"]])
+        #expect(book.plainText.contains("18800"))
+        #expect(sheet.toMarkdownTable().contains("| APAC | 18800 | +28% |"))
+        #expect(OfficeDocumentParser.excelColumnIndex(fromCellRef: "AA5") == 26)
+    }
+
+    @Test("Parses PPTX slides in canonical presentation order with titles and bullets")
+    func parsesPptxSlides() throws {
+        let pres = """
+        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst>
+        </p:presentation>
+        """
+        let rels = """
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="slides/slide1.xml"/>
+          <Relationship Id="rId2" Target="slides/slide2.xml"/>
+        </Relationships>
+        """
+        let s1 = """
+        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Launch Deck</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Zero latency</a:t></a:r></a:p></p:txBody></p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>
+        """
+        let s2 = """
+        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Next Steps</a:t></a:r></a:p></p:txBody></p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>
+        """
+        let url = try writeStoredZip(entries: [
+            ("ppt/presentation.xml", pres),
+            ("ppt/_rels/presentation.xml.rels", rels),
+            ("ppt/slides/slide1.xml", s1),
+            ("ppt/slides/slide2.xml", s2)
+        ], extension: "pptx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let deck = try #require(OfficeDocumentParser.parsePptx(url: url))
+        #expect(deck.slides.count == 2)
+        #expect(deck.slides[0].title == "Launch Deck")
+        #expect(deck.slides[0].bullets == ["Zero latency"])
+        #expect(deck.slides[1].title == "Next Steps")
+    }
+
+    @Test("Detects multi-line sensitive PII across screenshot OCR lines including 2-line OTP")
+    func detectsMultilinePrivacySpans() {
+        let chatOCR = """
+        联系人：张伟
+        手机号：138-1234-5678
+        邮箱：zhangwei@holdv.dev
+        您的验证码为
+        694281
+        """
+        #expect(PrivacyRedactionDetector.hasSensitiveContent(in: chatOCR) == true)
+        let spans = PrivacyRedactionDetector.detectAllSpans(inMultilineText: chatOCR)
+        let categories = Set(spans.map(\.category))
+        #expect(categories.contains(.phone))
+        #expect(categories.contains(.email))
+        #expect(categories.contains(.otp))
+
+        #expect(PrivacyRedactionDetector.hasSensitiveContent(in: "HoldV 1.3 Launch Notes\nNative macOS clipboard.") == false)
+    }
+
+    @Test("Builds hierarchical archive tree with synthesized folders, rollups, savings, and ASCII export")
+    func buildsHierarchicalArchiveTree() {
+        let items = [
+            RawArchiveItem(path: "App/README.md", isDirectory: false, uncompressedSize: 1000, compressedSize: 400),
+            RawArchiveItem(path: "App/Sources/Main.swift", isDirectory: false, uncompressedSize: 2000, compressedSize: 700),
+            RawArchiveItem(path: "App/Assets/icon.svg", isDirectory: false, uncompressedSize: 500, compressedSize: 250)
+        ]
+
+        let summary = ArchiveTreeBuilder.build(from: items)
+        #expect(summary.fileCount == 3)
+        #expect(summary.folderCount == 3)
+        #expect(summary.totalUncompressedBytes == 3500)
+        #expect(summary.compressionSavingsPercent == 61)
+        #expect(summary.rows.first?.name == "App")
+        #expect(summary.rows.first?.isDirectory == true)
+        #expect(summary.rows.first?.childFileCount == 3)
+
+        let appChildren = summary.rows.filter { $0.depth == 1 }.map(\.name)
+        #expect(appChildren == ["Assets", "Sources", "README.md"])
+
+        let ascii = summary.formattedASCIITree()
+        #expect(ascii.contains("App/"))
+        #expect(ascii.contains("├── Assets/"))
+        #expect(ascii.contains("└── README.md"))
+    }
+
+    @Test("Detects multi-format archives, compound extensions, Zip-Slip traversal, and parses bsdtar/7z listings")
+    func detectsMultiFormatArchivesAndParsesListings() {
+        #expect(ArchiveFormatKind.detect(path: "/tmp/bundle.zip") == .zipLike)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/app.ipa") == .zipLike)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/source.tar.gz") == .tarBundle)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/logs.tar.xz") == .tarBundle)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/snap.tar.bz2") == .tarBundle)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/backup.tgz") == .tarBundle)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/archive.7z") == .sevenZip)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/photos.rar") == .rar)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/comic.cbr") == .rar)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/legacy.lha") == .tarBundle)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/notes.md.gz") == .singleCompressed)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/system.aar") == .appleArchive)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/HoldV.dmg") == .diskImage)
+        #expect(ArchiveFormatKind.detect(path: "/tmp/report.pdf") == nil)
+
+        #expect(ArchiveFormatKind.shortFormatBadge(forPath: "/tmp/source.tar.gz") == "TAR.GZ")
+        #expect(ArchiveFormatKind.shortFormatBadge(forPath: "/tmp/logs.tar.xz") == "TAR.XZ")
+        #expect(ArchiveFormatKind.shortFormatBadge(forPath: "/tmp/archive.7z") == "7Z")
+
+        #expect(ArchiveFormatKind.baseOutputName(forPath: "/tmp/source.tar.gz") == "source")
+        #expect(ArchiveFormatKind.baseOutputName(forPath: "/tmp/logs.tar.xz") == "logs")
+        #expect(ArchiveFormatKind.baseOutputName(forPath: "/tmp/release_notes.md.gz") == "release_notes.md")
+
+        #expect(FilePreviewCategory.classify(path: "/tmp/source.tar.gz") == .archive)
+        #expect(FilePreviewCategory.classify(path: "/tmp/archive.7z") == .archive)
+        #expect(FilePreviewCategory.classify(path: "/tmp/photos.rar") == .archive)
+        #expect(FilePreviewCategory.classify(path: "/tmp/comic.cbr") == .archive)
+        #expect(FilePreviewCategory.classify(path: "/tmp/notes.md.gz") == .archive)
+        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/source.tar.gz", category: .archive) == "TAR.GZ Archive")
+        #expect(FilePreviewCategory.detailedBadge(forPath: "/tmp/logs.tar.xz", category: .archive) == "TAR.XZ Archive")
+
+        #expect(ArchiveListingParser.isSafeRelativePath("Release/Sources/Main.swift") == true)
+        #expect(ArchiveListingParser.isSafeRelativePath("README.md") == true)
+        #expect(ArchiveListingParser.isSafeRelativePath("../etc/passwd") == false)
+        #expect(ArchiveListingParser.isSafeRelativePath("safe/../../evil.sh") == false)
+        #expect(ArchiveListingParser.isSafeRelativePath("/etc/passwd") == false)
+        #expect(ArchiveListingParser.isSafeRelativePath("foo\\..\\..\\bar") == false)
+        #expect(ArchiveListingParser.isSafeRelativePath("") == false)
+
+        let bsdtarOutput = """
+        drwxr-xr-x  0 winston staff       0 Dec 10 19:52 HoldV_Src/
+        -rw-r--r--  0 winston staff    2048 Dec 10 19:52 HoldV_Src/Release Notes 2026.md
+        -rw-r--r--  0 winston staff    4096 Dec 10 19:52 HoldV_Src/Sources/App.swift
+        ?rw-r--r--  0 0      0          512 Jan  1  1970 设计资源\\图标清单.txt
+        -rw-r--r--  0 winston staff     212 Dec 10 19:52 HoldV_Src/._App.swift
+        -rw-r--r--  0 winston staff    6148 Dec 10 19:52 .DS_Store
+        drwxr-xr-x  0 winston staff       0 Dec 10 19:52 __MACOSX/
+        """
+        let parsedTar = ArchiveListingParser.parseBSDTarVerboseOutput(bsdtarOutput)
+        #expect(parsedTar.totalCount == 4)
+        #expect(parsedTar.totalUncompressed == 6656)
+        #expect(parsedTar.items.map(\.path) == [
+            "HoldV_Src",
+            "HoldV_Src/Release Notes 2026.md",
+            "HoldV_Src/Sources/App.swift",
+            "设计资源/图标清单.txt"
+        ])
+
+        let sevenZOutput = """
+        7-Zip (z) 24.08
+        --
+        Path = backup.7z
+
+        ----------
+        Path = backup
+        Folder = +
+        Size = 0
+        Packed Size = 0
+
+        Path = backup\\config\\settings.json
+        Folder = -
+        Size = 1024
+        Packed Size = 380
+        """
+        let parsed7z = ArchiveListingParser.parse7zSLTOutput(sevenZOutput)
+        #expect(parsed7z.totalCount == 2)
+        #expect(parsed7z.totalUncompressed == 1024)
+        #expect(parsed7z.items.last?.path == "backup/config/settings.json")
+        #expect(parsed7z.items.last?.compressedSize == 380)
+    }
+
+    @Test("Pre-detects 2D spatial tables from Vision OCR boxes, round-trips capability tags, and hides machine tokens from display tags")
+    func preDetectsSpatialTablesAndCapabilityTags() {
+        let tableBoxes: [SpatialTextBox] = [
+            SpatialTextBox(text: "Q4 Regional Sales Summary (USD)", minX: 0.06, maxX: 0.50, midY: 0.82, height: 0.04),
+            SpatialTextBox(text: "Region", minX: 0.06, maxX: 0.16, midY: 0.68, height: 0.03),
+            SpatialTextBox(text: "Orders", minX: 0.36, maxX: 0.45, midY: 0.68, height: 0.03),
+            SpatialTextBox(text: "Revenue", minX: 0.58, maxX: 0.69, midY: 0.68, height: 0.03),
+            SpatialTextBox(text: "Growth", minX: 0.82, maxX: 0.91, midY: 0.68, height: 0.03),
+            SpatialTextBox(text: "North America", minX: 0.06, maxX: 0.24, midY: 0.56, height: 0.03),
+            SpatialTextBox(text: "1,420", minX: 0.36, maxX: 0.44, midY: 0.56, height: 0.03),
+            SpatialTextBox(text: "$184,600", minX: 0.58, maxX: 0.70, midY: 0.56, height: 0.03),
+            SpatialTextBox(text: "+24.5%", minX: 0.82, maxX: 0.91, midY: 0.56, height: 0.03),
+            SpatialTextBox(text: "Europe", minX: 0.06, maxX: 0.16, midY: 0.45, height: 0.03),
+            SpatialTextBox(text: "980", minX: 0.36, maxX: 0.41, midY: 0.45, height: 0.03),
+            SpatialTextBox(text: "$129,400", minX: 0.58, maxX: 0.70, midY: 0.45, height: 0.03),
+            SpatialTextBox(text: "+18.2%", minX: 0.82, maxX: 0.91, midY: 0.45, height: 0.03),
+            SpatialTextBox(text: "Total", minX: 0.06, maxX: 0.14, midY: 0.34, height: 0.03),
+            SpatialTextBox(text: "4,260", minX: 0.36, maxX: 0.44, midY: 0.34, height: 0.03),
+            SpatialTextBox(text: "$555,800", minX: 0.58, maxX: 0.70, midY: 0.34, height: 0.03),
+            SpatialTextBox(text: "+27.1%", minX: 0.82, maxX: 0.91, midY: 0.34, height: 0.03)
+        ]
+
+        let tableLayout = VisionSpatialLayoutAnalyzer.analyze(tableBoxes)
+        #expect(tableLayout.isTable == true)
+        #expect(tableLayout.alignedColumnCount == 4)
+        #expect(tableLayout.alignedRowCount == 4)
+        #expect(tableLayout.formattedLines.contains { $0.contains("North America\t1,420\t$184,600\t+24.5%") })
+        #expect(tableLayout.extractedTableRows?.count == 4)
+        #expect(tableLayout.extractedTableRows?.first == ["Region", "Orders", "Revenue", "Growth"])
+        #expect(tableLayout.extractedTableRows?[1] == ["North America", "1,420", "$184,600", "+24.5%"])
+
+        let codeOCR = """
+        import Foundation
+        func loadItems() async -> [String] {
+            return ["HoldV", "Core"]
+        }
+        """
+        #expect(ImageCapabilityTag.looksLikeCodeScreenshot(codeOCR) == true)
+        #expect(ImageCapabilityTag.looksLikeCodeScreenshot("今天天气不错，我们下午三点开产品评审会。") == false)
+
+        let chatBoxes: [SpatialTextBox] = [
+            SpatialTextBox(text: "联系人：张伟", minX: 0.08, maxX: 0.28, midY: 0.75, height: 0.03),
+            SpatialTextBox(text: "手机号：138-1234-5678", minX: 0.08, maxX: 0.40, midY: 0.65, height: 0.03),
+            SpatialTextBox(text: "邮箱：zhangwei@holdv.example.com", minX: 0.08, maxX: 0.55, midY: 0.55, height: 0.03),
+            SpatialTextBox(text: "OPENAI_API_KEY=sk-proj-test1234567890", minX: 0.08, maxX: 0.65, midY: 0.38, height: 0.03),
+            SpatialTextBox(text: "服务器：192.168.10.42", minX: 0.08, maxX: 0.42, midY: 0.28, height: 0.03)
+        ]
+        #expect(VisionSpatialLayoutAnalyzer.analyze(chatBoxes).isTable == false)
+
+        let encoded = ImageCapabilityTag.encode([.table], into: "文档 document")
+        #expect(ImageCapabilityTag.decode(from: encoded) == [.table])
+        let display = VisionTagDictionary.displayTags(fromSearchableText: encoded, limit: 3)
+        #expect(!display.contains { $0.contains("hv_cap:") })
+
+        let item = ClipboardItem(
+            contentHash: "tbl-img",
+            kind: .image,
+            plainText: "",
+            title: "02_表格财务截图.png",
+            byteSize: 55_000,
+            ocrText: "Region\nOrders",
+            visualTags: encoded,
+            contentIndexVersion: ClipboardItem.currentContentIndexVersion
+        )
+        #expect(item.hasPreDetectedCapability(.table) == true)
+        #expect(item.primaryPreDetectedTag == .table)
+    }
+}
+
+@Suite("Background Task Coordinator & Large-File Boundary Guards")
+struct BackgroundTaskAndLargeFileTests {
+    @Test("Promotion thresholds, streaming archive listing guards, disk checks, and timeouts behave safely")
+    func boundaryPolicies() {
+        #expect(BackgroundTaskPolicy.shouldPromoteImmediately(kind: .archiveExtract, fileSizeBytes: 256_000) == false)
+        #expect(BackgroundTaskPolicy.shouldPromoteImmediately(kind: .archiveExtract, fileSizeBytes: 5 * 1024 * 1024) == true)
+        #expect(BackgroundTaskPolicy.shouldPromoteImmediately(kind: .archiveCompress, fileSizeBytes: 10 * 1024 * 1024) == true)
+        #expect(BackgroundTaskPolicy.shouldPromoteImmediately(kind: .imageProcess, fileSizeBytes: 1_500_000) == false)
+        #expect(BackgroundTaskPolicy.shouldPromoteImmediately(kind: .imageProcess, fileSizeBytes: 12 * 1024 * 1024) == true)
+
+        #expect(BackgroundTaskPolicy.isTooLargeForLiveListing(format: .zipLike, fileSizeBytes: 4_000_000_000) == false)
+        #expect(BackgroundTaskPolicy.isTooLargeForLiveListing(format: .tarBundle, fileSizeBytes: 50 * 1024 * 1024) == false)
+        #expect(BackgroundTaskPolicy.isTooLargeForLiveListing(format: .tarBundle, fileSizeBytes: 180 * 1024 * 1024) == true)
+        #expect(BackgroundTaskPolicy.isTooLargeForLiveListing(format: .rar, fileSizeBytes: 300 * 1024 * 1024) == true)
+        #expect(BackgroundTaskPolicy.isTooLargeForLiveListing(format: .sevenZip, fileSizeBytes: 100 * 1024 * 1024) == false)
+
+        #expect(BackgroundTaskPolicy.shouldSkipPreflightListing(format: .tarBundle, fileSizeBytes: 10 * 1024 * 1024) == false)
+        #expect(BackgroundTaskPolicy.shouldSkipPreflightListing(format: .tarBundle, fileSizeBytes: 100 * 1024 * 1024) == true)
+
+        #expect(BackgroundTaskPolicy.stallTimeoutSeconds(for: 10 * 1024 * 1024) == 45.0)
+        #expect(BackgroundTaskPolicy.stallTimeoutSeconds(for: 200 * 1024 * 1024) == 90.0)
+        #expect(BackgroundTaskPolicy.stallTimeoutSeconds(for: 900 * 1024 * 1024) == 120.0)
+
+        #expect(BackgroundTaskPolicy.isSuspiciousDecompressionBomb(archiveSizeBytes: 100_000, uncompressedBytes: 80_000_000_000) == true)
+        #expect(BackgroundTaskPolicy.isSuspiciousDecompressionBomb(archiveSizeBytes: 2_000_000_000, uncompressedBytes: 3_000_000_000) == false)
+        #expect(BackgroundTaskPolicy.hasSufficientDiskSpace(availableBytes: 500_000_000, requiredBytes: 200_000_000) == true)
+        #expect(BackgroundTaskPolicy.hasSufficientDiskSpace(availableBytes: 100_000_000, requiredBytes: 90_000_000) == false)
+        #expect(BackgroundTaskPolicy.hasSufficientDiskSpace(availableBytes: nil, requiredBytes: 100_000_000) == true)
+
+        #expect(OfficeDocumentParser.maxFileBytes == 300_000_000)
+
+        #expect(LiveActivitySurfaceMode.resolve(isNotchIslandEnabled: true) == .notchIsland)
+        #expect(LiveActivitySurfaceMode.resolve(isNotchIslandEnabled: false) == .floatingHUD)
+    }
+
+    @Test("BackgroundTaskCoordinatorState manages concurrent tasks, deduplication, priority, cancellation, and terminal trimming")
+    func coordinatorLifecycle() {
+        var state = BackgroundTaskCoordinatorState(maxRetainedTerminalTasks: 2)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let small = BackgroundTaskSnapshot(
+            dedupeKey: "extract:/tmp/small.zip",
+            kind: .archiveExtract,
+            title: "small.zip",
+            fileSizeBytes: 42_000,
+            startedAt: t0,
+            phase: .running(progress: 0.1, statusText: "Extracting…"),
+            isPromotedToNotch: false
+        )
+        state.register(small)
+        #expect(state.hasRunningTasks == true)
+        #expect(state.hasPromotedTasks == false)
+        #expect(state.primaryNotchTask == nil)
+        #expect(state.activeTask(forDedupeKey: "extract:/tmp/small.zip")?.id == small.id)
+
+        #expect(state.promoteToNotch(id: small.id) == true)
+        #expect(state.updateProgress(id: small.id, progress: 1.4, statusText: "Almost done") == true)
+        #expect(state.primaryNotchTask?.id == small.id)
+        #expect(state.primaryNotchTask?.phase.progressValue == 1.0)
+        #expect(state.primaryNotchTask?.formattedPercentage == "100%")
+
+        let bigArchive = BackgroundTaskSnapshot(
+            dedupeKey: "extract:/tmp/assets.tar.gz",
+            kind: .archiveExtract,
+            title: "assets.tar.gz",
+            fileSizeBytes: 350_000_000,
+            startedAt: t0.addingTimeInterval(2),
+            phase: .running(progress: 0.25, statusText: "Extracting…"),
+            isPromotedToNotch: true
+        )
+        state.register(bigArchive)
+        #expect(state.activeRunningCount == 2)
+        #expect(state.primaryNotchTask?.id == bigArchive.id)
+
+        #expect(state.complete(id: small.id, summary: "Done", revealPath: "/tmp/small") == true)
+        #expect(state.activeRunningCount == 1)
+        #expect(state.primaryNotchTask?.id == bigArchive.id)
+        #expect(state.activeTask(forDedupeKey: "extract:/tmp/small.zip") == nil)
+
+        #expect(state.markCancelled(id: bigArchive.id) == true)
+        #expect(state.updateProgress(id: bigArchive.id, progress: 0.9, statusText: "Late tick") == false)
+        #expect(state.hasRunningTasks == false)
+
+        let third = BackgroundTaskSnapshot(
+            dedupeKey: "extract:/tmp/broken.rar",
+            kind: .archiveExtract,
+            title: "broken.rar",
+            startedAt: t0.addingTimeInterval(5),
+            phase: .running(progress: nil, statusText: "Extracting…"),
+            isPromotedToNotch: true
+        )
+        state.register(third)
+        #expect(state.fail(id: third.id, reason: "Encrypted", fallbackOpenPath: "/tmp/broken.rar") == true)
+        #expect(state.tasks.count == 2)
+        #expect(state.task(id: third.id)?.phase.fallbackOpenPath == "/tmp/broken.rar")
+
+        for snap in state.tasks {
+            #expect(state.dismiss(id: snap.id) == true)
+        }
+        #expect(state.tasks.isEmpty)
+        #expect(state.hasPromotedTasks == false)
     }
 }

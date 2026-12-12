@@ -29,21 +29,21 @@ public enum RedactionCategory: String, CaseIterable, Hashable, Sendable {
     public var displayName: String {
         switch self {
         case .face:
-            L10n.pick(zh: "人脸", en: "Face", ja: "顔", ko: "얼굴", es: "Rostro")
+            L10n.pick(zh: "人脸", en: "Face")
         case .phone:
-            L10n.pick(zh: "手机号", en: "Phone", ja: "電話番号", ko: "전화번호", es: "Teléfono")
+            L10n.pick(zh: "手机号", en: "Phone")
         case .email:
-            L10n.pick(zh: "邮箱", en: "Email", ja: "メール", ko: "이메일", es: "Correo")
+            L10n.pick(zh: "邮箱", en: "Email")
         case .secret:
-            L10n.pick(zh: "密钥", en: "API Key", ja: "キー", ko: "키/토큰", es: "Clave")
+            L10n.pick(zh: "密钥", en: "API Key")
         case .otp:
-            L10n.pick(zh: "验证码", en: "OTP", ja: "認証コード", ko: "인증번호", es: "Código")
+            L10n.pick(zh: "验证码", en: "OTP")
         case .idCard:
-            L10n.pick(zh: "证件号", en: "ID", ja: "ID番号", ko: "신분증", es: "ID")
+            L10n.pick(zh: "证件号", en: "ID")
         case .bankCard:
-            L10n.pick(zh: "银行卡", en: "Card", ja: "カード", ko: "카드번호", es: "Tarjeta")
+            L10n.pick(zh: "银行卡", en: "Card")
         case .ipAddress:
-            L10n.pick(zh: "IP 地址", en: "IP", ja: "IP", ko: "IP", es: "IP")
+            L10n.pick(zh: "IP 地址", en: "IP")
         }
     }
 }
@@ -84,45 +84,126 @@ public enum PrivacyRedactionDetector {
         "年", "元", "分钟", "小时", "秒", "天", "月", "日", "px", "ms", "kb", "mb", "gb"
     ]
 
+    /// Detects all sensitive character spans across multi-line OCR text (preserving 2-line OTP context).
+    public static func detectAllSpans(inMultilineText text: String) -> [SensitiveTextSpan] {
+        guard !text.isEmpty else { return [] }
+        var all: [SensitiveTextSpan] = []
+        var prev: String? = nil
+        var lineCount = 0
+        text.enumerateLines { rawLine, stop in
+            lineCount += 1
+            if lineCount > 120 {
+                stop = true
+                return
+            }
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { return }
+            all.append(contentsOf: detectSpans(in: line, previousLineContext: prev))
+            prev = line
+        }
+        return all
+    }
+
+    /// Fast boolean check for whether multi-line OCR text contains any redactable PII or secret.
+    public static func hasSensitiveContent(in text: String?) -> Bool {
+        guard let text, !text.isEmpty else { return false }
+        var found = false
+        var prev: String? = nil
+        var lineCount = 0
+        text.enumerateLines { rawLine, stop in
+            lineCount += 1
+            if lineCount > 120 {
+                stop = true
+                return
+            }
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { return }
+            if !detectSpans(in: line, previousLineContext: prev).isEmpty {
+                found = true
+                stop = true
+                return
+            }
+            prev = line
+        }
+        return found
+    }
+
     /// Detects all sensitive character spans inside a single OCR line, deduplicated and ordered left-to-right.
     public static func detectSpans(in line: String, previousLineContext: String? = nil) -> [SensitiveTextSpan] {
         guard !line.isEmpty, line.count <= 2048 else { return [] }
 
+        // Single-pass zero-allocation UTF-8 feature scan gates heavy ICU regexes!
+        var hasAt = false
+        var hasEqOrColon = false
+        var hasDashOrUnderscore = false
+        var hasASCIILetter = false
+        var digitCount = 0
+        var dotCount = 0
+        for b in line.utf8 {
+            if b >= 0x30 && b <= 0x39 {
+                digitCount += 1
+            } else if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) {
+                hasASCIILetter = true
+            } else if b == 0x40 { // '@'
+                hasAt = true
+            } else if b == 0x2E { // '.'
+                dotCount += 1
+            } else if b == 0x3D || b == 0x3A { // '=' or ':'
+                hasEqOrColon = true
+            } else if b == 0x2D || b == 0x5F { // '-' or '_'
+                hasDashOrUnderscore = true
+            }
+        }
+
         var rawMatches: [(priority: Int, span: SensitiveTextSpan)] = []
 
         // 1. Embedded API keys, tokens, JWTs, and KEY=secret assignments (highest priority)
-        for span in detectSecrets(in: line) {
-            rawMatches.append((100, span))
+        if hasASCIILetter && (hasDashOrUnderscore || hasEqOrColon || dotCount >= 2 || line.utf8.count >= 20) {
+            for span in detectSecrets(in: line, hasEqOrColon: hasEqOrColon) {
+                rawMatches.append((100, span))
+            }
         }
 
         // 2. Email addresses
-        for span in detectEmails(in: line) {
-            rawMatches.append((90, span))
+        if hasAt && dotCount >= 1 {
+            for span in detectEmails(in: line) {
+                rawMatches.append((90, span))
+            }
         }
 
         // 3. 18-digit Chinese Resident ID numbers
-        for span in detectChinaIDCards(in: line) {
-            rawMatches.append((85, span))
+        if digitCount >= 17 {
+            for span in detectChinaIDCards(in: line) {
+                rawMatches.append((85, span))
+            }
         }
 
         // 4. Bank / Credit card numbers (16–19 digits with Luhn or UnionPay prefix check)
-        for span in detectBankCards(in: line) {
-            rawMatches.append((80, span))
+        if digitCount >= 16 {
+            for span in detectBankCards(in: line) {
+                rawMatches.append((80, span))
+            }
         }
 
         // 5. Phone numbers (Chinese mobile & formatted international numbers)
-        for span in detectPhoneNumbers(in: line) {
-            rawMatches.append((70, span))
+        if digitCount >= 9 {
+            for span in detectPhoneNumbers(in: line) {
+                rawMatches.append((70, span))
+            }
         }
 
         // 6. Labeled OTP / 2FA verification codes (including 2-line wrapped SMS codes)
-        for span in detectVerificationCodes(in: line, previousLineContext: previousLineContext) {
-            rawMatches.append((65, span))
+        if digitCount >= 4 {
+            for span in detectVerificationCodes(in: line, previousLineContext: previousLineContext) {
+                rawMatches.append((65, span))
+            }
         }
 
         // 7. IPv4 addresses (server/terminal screenshots; excludes 0.0.0.0 and version numbers like v1.2.3.4)
-        for span in detectIPv4Addresses(in: line) {
-            rawMatches.append((55, span))
+        if digitCount >= 4 && dotCount >= 3 {
+            for span in detectIPv4Addresses(in: line) {
+                rawMatches.append((55, span))
+            }
         }
 
         return resolveOverlaps(rawMatches)
@@ -155,37 +236,40 @@ public enum PrivacyRedactionDetector {
         pattern: #"(?i)\b(?:API_KEY|API_SECRET|SECRET_KEY|ACCESS_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|REFRESH_TOKEN|PASSWORD|PASSWD|DB_PASS|DATABASE_URL|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|STRIPE_SECRET|AWS_SECRET_ACCESS_KEY|FIREBASE_TOKEN|CLOUDFLARE_API_TOKEN)\s*[:=]\s*["']?([^\s"'`,;]{6,})["']?"#
     )
 
-    private static let compiledTokenRegexes: [NSRegularExpression] = tokenPrefixPatterns.compactMap {
-        try? NSRegularExpression(pattern: $0)
-    }
+    /// Single unified alternation regex replacing 14 separate ICU regex invocations per OCR line.
+    private static let compiledCombinedTokenRegex = try! NSRegularExpression(
+        pattern: "(?:" + tokenPrefixPatterns.joined(separator: "|") + ")"
+    )
 
-    private static func detectSecrets(in line: String) -> [SensitiveTextSpan] {
+    private static func detectSecrets(in line: String, hasEqOrColon: Bool) -> [SensitiveTextSpan] {
         var spans: [SensitiveTextSpan] = []
         let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
 
-        for regex in compiledTokenRegexes {
-            for match in regex.matches(in: line, range: nsRange) {
-                if let range = Range(match.range, in: line) {
+        for match in compiledCombinedTokenRegex.matches(in: line, range: nsRange) {
+            if let range = Range(match.range, in: line) {
+                spans.append(SensitiveTextSpan(category: .secret, range: range, matchedText: String(line[range])))
+            }
+        }
+
+        if line.range(of: "bearer", options: .caseInsensitive) != nil {
+            for match in bearerRegex.matches(in: line, range: nsRange) where match.numberOfRanges >= 2 {
+                if let range = Range(match.range(at: 1), in: line) {
                     spans.append(SensitiveTextSpan(category: .secret, range: range, matchedText: String(line[range])))
                 }
             }
         }
 
-        for match in bearerRegex.matches(in: line, range: nsRange) where match.numberOfRanges >= 2 {
-            if let range = Range(match.range(at: 1), in: line) {
-                spans.append(SensitiveTextSpan(category: .secret, range: range, matchedText: String(line[range])))
-            }
-        }
-
-        for match in envSecretRegex.matches(in: line, range: nsRange) where match.numberOfRanges >= 2 {
-            if let range = Range(match.range(at: 1), in: line) {
-                let value = String(line[range])
-                // Skip obvious placeholders like `<your-key>`, `your_api_key`, `***`, `••••`
-                let lower = value.lowercased()
-                if lower.hasPrefix("<") || lower.hasPrefix("$") || lower.contains("your_") || lower.contains("example") || value.allSatisfy({ $0 == "*" || $0 == "•" || $0 == "x" || $0 == "X" }) {
-                    continue
+        if hasEqOrColon {
+            for match in envSecretRegex.matches(in: line, range: nsRange) where match.numberOfRanges >= 2 {
+                if let range = Range(match.range(at: 1), in: line) {
+                    let value = String(line[range])
+                    // Skip obvious placeholders like `<your-key>`, `your_api_key`, `***`, `••••`
+                    let lower = value.lowercased()
+                    if lower.hasPrefix("<") || lower.hasPrefix("$") || lower.contains("your_") || lower.contains("example") || value.allSatisfy({ $0 == "*" || $0 == "•" || $0 == "x" || $0 == "X" }) {
+                        continue
+                    }
+                    spans.append(SensitiveTextSpan(category: .secret, range: range, matchedText: value))
                 }
-                spans.append(SensitiveTextSpan(category: .secret, range: range, matchedText: value))
             }
         }
 

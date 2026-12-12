@@ -36,14 +36,54 @@ public enum ContentClassifier {
     }
 
     public static func makeTitle(forText text: String, maxLength: Int = 180) -> String {
-        let lines = text
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        // Bounded single-pass scan: collects at most 3 non-empty lines and stops immediately
+        // instead of splitting multi-MB documents into tens of thousands of Substrings.
+        var collected: [String] = []
+        collected.reserveCapacity(3)
+        var approxChars = 0
+        var idx = text.startIndex
+        let end = text.endIndex
+        let perLineCap = maxLength + 16
 
-        let collapsed = lines.prefix(3).joined(separator: " ↵ ")
+        while idx < end && collected.count < 3 && approxChars <= maxLength {
+            var lineEnd = idx
+            var scanned = 0
+            while lineEnd < end && !text[lineEnd].isNewline {
+                lineEnd = text.index(after: lineEnd)
+                scanned += 1
+                if scanned >= perLineCap {
+                    // Advance to actual newline only if we still need subsequent lines;
+                    // if we already exceed maxLength we can stop scanning the whole string!
+                    if approxChars + scanned > maxLength {
+                        break
+                    }
+                }
+            }
+
+            let rawSlice = text[idx..<lineEnd]
+            let trimmed = rawSlice.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                collected.append(trimmed)
+                approxChars += trimmed.count + (collected.count > 1 ? 3 : 0)
+            }
+
+            if approxChars > maxLength || collected.count >= 3 {
+                break
+            }
+
+            // Skip past remaining characters of an oversized line if any, then skip newline(s)
+            while lineEnd < end && !text[lineEnd].isNewline {
+                lineEnd = text.index(after: lineEnd)
+            }
+            while lineEnd < end && text[lineEnd].isNewline {
+                lineEnd = text.index(after: lineEnd)
+            }
+            idx = lineEnd
+        }
+
+        let collapsed = collected.joined(separator: " ↵ ")
         if collapsed.isEmpty {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return String(text.prefix(maxLength)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if collapsed.count <= maxLength {
             return collapsed

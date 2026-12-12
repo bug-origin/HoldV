@@ -35,7 +35,7 @@ final class UpdateService {
     static let githubOwner = "bug-origin"
     static let githubRepo = "HoldV"
     static let releasesPageURL = URL(string: "https://github.com/\(githubOwner)/\(githubRepo)/releases")!
-    private static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest")!
+    private static let githubLatestAPIURL = URL(string: "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest")!
     private static let maxDownloadBytes: Int64 = 150 * 1024 * 1024 // 150 MB safety cap
 
     private let logger = Logger(subsystem: "com.holdv.app", category: "UpdateService")
@@ -270,7 +270,7 @@ final class UpdateService {
     // MARK: - Networking (Redirect-Guarded HTTPS Only)
 
     private func fetchLatestRelease() async throws -> GitHubReleaseInfo {
-        let data = try await fetchData(from: Self.latestReleaseAPIURL, acceptHeader: "application/vnd.github+json")
+        let data = try await fetchData(from: Self.githubLatestAPIURL, acceptHeader: "application/vnd.github+json")
         return try GitHubUpdateParser.parseLatestRelease(from: data, preferredArch: "arm64")
     }
 
@@ -365,29 +365,20 @@ final class UpdateService {
         guard bundleURL.pathExtension == "app" else {
             return L10n.pick(
                 zh: "当前非标准 .app 应用包运行环境，请手动使用已验证的新版 HoldV.app。",
-                en: "HoldV is not running from a standard .app bundle. Please move the verified HoldV.app manually.",
-                ja: "標準の .app バンドル外で実行中のため、検証済みの新しい HoldV.app を手動で置き換えてください。",
-                ko: "표준 .app 번들에서 실행 중이 아니므로 검증된 새 HoldV.app을 수동으로 설치해 주세요.",
-                es: "HoldV no se ejecuta desde un paquete .app estándar. Instala manualmente la nueva HoldV.app verificada."
+                en: "HoldV is not running from a standard .app bundle. Please move the verified HoldV.app manually."
             )
         }
         if bundleURL.path.contains("/AppTranslocation/") {
             return L10n.pick(
                 zh: "当前应用运行在 macOS 临时隔离目录中，请先将新版 HoldV.app 拖入「应用程序」文件夹。",
-                en: "HoldV is running from a macOS App Translocation folder. Drag the verified HoldV.app into Applications.",
-                ja: "macOS の一時隔離フォルダから実行中です。検証済みの新しい HoldV.app を「アプリケーション」へドラッグしてください。",
-                ko: "macOS 임시 격리 폴더에서 실행 중입니다. 검증된 새 HoldV.app을 '응용 프로그램' 폴더로 드래그하세요.",
-                es: "HoldV se ejecuta desde una carpeta temporal de macOS. Arrastra la nueva HoldV.app a Aplicaciones."
+                en: "HoldV is running from a macOS App Translocation folder. Drag the verified HoldV.app into Applications."
             )
         }
         if let values = try? bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
            values.volumeIsReadOnly == true {
             return L10n.pick(
                 zh: "当前应用正从只读磁盘（如 DMG）运行，请将已验证的新版 HoldV.app 拖入「应用程序」文件夹。",
-                en: "HoldV is running from a read-only volume (such as a DMG). Drag the verified HoldV.app into Applications.",
-                ja: "読み取り専用ボリューム（DMG 等）から実行中です。検証済みの新しい HoldV.app を「アプリケーション」へドラッグしてください。",
-                ko: "읽기 전용 디스크(DMG 등)에서 실행 중입니다. 검증된 새 HoldV.app을 '응용 프로그램' 폴더로 드래그하세요.",
-                es: "HoldV se ejecuta desde un volumen de solo lectura (como un DMG). Arrastra la nueva HoldV.app a Aplicaciones."
+                en: "HoldV is running from a read-only volume (such as a DMG). Drag the verified HoldV.app into Applications."
             )
         }
         let parentDir = bundleURL.deletingLastPathComponent()
@@ -395,10 +386,7 @@ final class UpdateService {
               FileManager.default.isWritableFile(atPath: bundleURL.path) else {
             return L10n.pick(
                 zh: "当前安装目录没有写入权限，已为你校验好新版 HoldV.app，请手动拖入替换。",
-                en: "The current install folder is not writable. The verified HoldV.app is ready to replace manually.",
-                ja: "現在のインストール先に書き込み権限がありません。検証済みの HoldV.app を手動で置き換えてください。",
-                ko: "현재 설치 폴더에 쓰기 권한이 없습니다. 검증된 HoldV.app을 수동으로 드래그해 교체하세요.",
-                es: "La carpeta de instalación no tiene permiso de escritura. La nueva HoldV.app verificada está lista para reemplazarse manualmente."
+                en: "The current install folder is not writable. The verified HoldV.app is ready to replace manually."
             )
         }
         return nil
@@ -488,10 +476,7 @@ final class UpdateService {
         }
         return L10n.pick(
             zh: "网络或校验失败：\(error.localizedDescription)",
-            en: "Network or verification failed: \(error.localizedDescription)",
-            ja: "通信または検証に失敗しました：\(error.localizedDescription)",
-            ko: "네트워크 또는 검증 실패: \(error.localizedDescription)",
-            es: "Error de red o verificación: \(error.localizedDescription)"
+            en: "Network or verification failed: \(error.localizedDescription)"
         )
     }
 }
@@ -518,106 +503,67 @@ enum UpdateServiceError: Error, LocalizedError, Sendable {
         case .networkResponseInvalid:
             L10n.pick(
                 zh: "GitHub 返回了无效响应",
-                en: "GitHub returned an invalid response",
-                ja: "GitHub から無効な応答が返されました",
-                ko: "GitHub에서 잘못된 응답을 반환했습니다",
-                es: "GitHub devolvió una respuesta no válida"
+                en: "GitHub returned an invalid response"
             )
         case .rateLimited:
             L10n.pick(
                 zh: "GitHub API 访问频率受限，请稍后再试或前往发布页下载",
-                en: "GitHub API rate limit reached. Try again later or download from Releases.",
-                ja: "GitHub API のレート制限に達しました。しばらくしてから再試行するかリリースページからダウンロードしてください。",
-                ko: "GitHub API 요청 한도에 도달했습니다. 잠시 후 다시 시도하거나 릴리스 페이지에서 다운로드하세요.",
-                es: "Se alcanzó el límite de la API de GitHub. Inténtalo más tarde o descarga desde Releases."
+                en: "GitHub API rate limit reached. Try again later or download from Releases."
             )
         case .httpStatus(let code):
             L10n.pick(
                 zh: "GitHub 返回状态码 HTTP \(code)",
-                en: "GitHub returned HTTP \(code)",
-                ja: "GitHub が HTTP \(code) を返しました",
-                ko: "GitHub에서 HTTP \(code) 상태를 반환했습니다",
-                es: "GitHub devolvió el código HTTP \(code)"
+                en: "GitHub returned HTTP \(code)"
             )
         case .downloadSizeInvalid:
             L10n.pick(
                 zh: "下载的安装包体积异常，已中止安装",
-                en: "Downloaded package size is invalid. Installation aborted.",
-                ja: "ダウンロードしたパッケージのサイズが異常なため中断しました",
-                ko: "다운로드한 패키지 크기가 비정상적이어서 설치를 중단했습니다",
-                es: "El tamaño del paquete descargado no es válido. Instalación cancelada."
+                en: "Downloaded package size is invalid. Installation aborted."
             )
-        case .checksumEntryMissing(let name):
+        case .checksumEntryMissing:
             L10n.pick(
-                zh: "校验清单中缺少 \(name) 的 SHA-256 记录，已中止安装",
-                en: "SHA-256 entry for \(name) is missing from checksum manifest. Installation aborted.",
-                ja: "チェックサム一覧に \(name) の SHA-256 記録がないため中断しました",
-                ko: "체크섬 목록에 \(name)의 SHA-256 항목이 없어 설치를 중단했습니다",
-                es: "Falta la entrada SHA-256 de \(name) en el manifiesto. Instalación cancelada."
+                zh: "安装包校验信息缺失，已安全取消更新",
+                en: "Update verification info is missing. Installation canceled."
             )
         case .checksumMismatch:
             L10n.pick(
-                zh: "安装包 SHA-256 校验失败，文件可能已损坏或被篡改",
-                en: "SHA-256 verification failed. The file may be corrupted or tampered with.",
-                ja: "SHA-256 検証に失敗しました。ファイルが破損または改ざんされている可能性があります。",
-                ko: "SHA-256 검증에 실패했습니다. 파일이 손상되었거나 변조되었을 수 있습니다.",
-                es: "Error en la verificación SHA-256. El archivo podría estar dañado o alterado."
+                zh: "安装包校验未通过，文件可能已损坏，请重新下载",
+                en: "Update verification failed. The download may be corrupted — please try again."
             )
         case .extractionFailed:
             L10n.pick(
                 zh: "解压更新包失败",
-                en: "Failed to extract update archive",
-                ja: "アップデートパッケージの展開に失敗しました",
-                ko: "업데이트 압축 해제에 실패했습니다",
-                es: "No se pudo extraer el paquete de actualización"
+                en: "Failed to extract update archive"
             )
         case .appBundleMissingInArchive:
             L10n.pick(
                 zh: "更新包内未找到有效的 HoldV.app",
-                en: "Valid HoldV.app not found inside update archive",
-                ja: "アップデート内に有効な HoldV.app が見つかりませんでした",
-                ko: "업데이트 패키지에서 유효한 HoldV.app을 찾지 못했습니다",
-                es: "No se encontró una HoldV.app válida en el paquete"
+                en: "Valid HoldV.app not found inside update archive"
             )
         case .invalidCodeSignature:
             L10n.pick(
                 zh: "新版本 Apple 代码签名校验未通过，已拒绝安装",
-                en: "Apple code signature verification failed. Installation rejected.",
-                ja: "新しいバージョンの Apple コード署名の検証に失敗したため中止しました",
-                ko: "새 버전의 Apple 코드 서명 검증에 실패하여 설치를 거부했습니다",
-                es: "Falló la verificación de firma de código de Apple. Instalación rechazada."
+                en: "Apple code signature verification failed. Installation rejected."
             )
         case .bundleIdentifierMismatch:
             L10n.pick(
-                zh: "新版本 Bundle ID 不匹配，已拒绝安装",
-                en: "Bundle identifier mismatch. Installation rejected.",
-                ja: "Bundle ID が一致しないためインストールを拒否しました",
-                ko: "Bundle ID가 일치하지 않아 설치를 거부했습니다",
-                es: "El identificador del paquete no coincide. Instalación rechazada."
+                zh: "安装包与当前应用不匹配，已安全取消更新",
+                en: "Update package does not match this app. Installation canceled."
             )
         case .currentBuildUnsigned:
             L10n.pick(
                 zh: "当前为本地未签名开发版本，请手动下载官方签名版安装",
-                en: "This is an unsigned local build. Please download the official signed release manually.",
-                ja: "現在は未署名のローカル開発ビルドです。公式署名版を手動でダウンロードしてください。",
-                ko: "서명되지 않은 로컬 개발 빌드입니다. 공식 서명 버전을 수동으로 다운로드해 설치하세요.",
-                es: "Esta es una compilación local sin firmar. Descarga manualmente la versión oficial firmada."
+                en: "This is an unsigned local build. Please download the official signed release manually."
             )
         case .teamIdentifierMismatch:
             L10n.pick(
                 zh: "新版本开发者签名团队与当前应用不一致，已拒绝安装",
-                en: "Developer Team ID does not match the current app. Installation rejected.",
-                ja: "開発者署名チームが現在のアプリと一致しないためインストールを拒否しました",
-                ko: "개발자 서명 팀 ID가 현재 앱과 일치하지 않아 설치를 거부했습니다",
-                es: "El identificador del equipo desarrollador no coincide. Instalación rechazada."
+                en: "Developer Team ID does not match the current app. Installation rejected."
             )
         case .versionDowngradeRejected:
             L10n.pick(
                 zh: "新安装包版本号未高于当前版本，已阻止降级",
-                en: "Package version is not newer than the current build. Downgrade blocked.",
-                ja: "パッケージのバージョンが現在のバージョンより新しくないためブロックしました",
-                ko: "패키지 버전이 현재 버전보다 높지 않아 다운그레이드를 차단했습니다",
-                es: "La versión del paquete no es superior a la actual. Se bloqueó la degradación."
+                en: "Package version is not newer than the current build. Downgrade blocked."
             )
         }
     }

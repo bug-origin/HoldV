@@ -247,54 +247,274 @@ enum DropTargetInspector {
 }
 
 /// Native AppKit click + drag-out bridge for HoldV rows inside a non-activating NSPanel.
-/// - Files & images use native macOS `NSDraggingSession` (for Finder, WeChat, Chrome uploads, Figma).
-/// - Text / code / links / colors / rich text use a silky floating drag ghost (`TextDragGhostController`)
-///   that visibly drags like native macOS and on release focuses & pastes directly into any `<input>`.
+/// Lazy on-demand `NSFilePromiseProvider` that writes dropped images, stickers, SVGs, or text files
+/// directly into Finder / Desktop / WeChat / Figma asynchronously ONLY when the user releases the drop,
+/// while simultaneously advertising inline pasteboard data for non-file-promise apps.
+nonisolated final class HoldVFilePromiseProvider: NSFilePromiseProvider, @unchecked Sendable {
+    private static let promiseQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.holdv.filePromise"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 2
+        return q
+    }()
+
+    nonisolated final class DataBackingDelegate: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
+        let suggestedFileName: String
+        let dataProvider: @Sendable () -> Data?
+
+        init(suggestedFileName: String, dataProvider: @escaping @Sendable () -> Data?) {
+            self.suggestedFileName = suggestedFileName
+            self.dataProvider = dataProvider
+        }
+
+        func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+            suggestedFileName
+        }
+
+        func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue {
+            HoldVFilePromiseProvider.promiseQueue
+        }
+
+        func filePromiseProvider(
+            _ filePromiseProvider: NSFilePromiseProvider,
+            writePromiseTo url: URL,
+            completionHandler: @escaping (Error?) -> Void
+        ) {
+            guard let data = dataProvider() else {
+                completionHandler(NSError(domain: "com.holdv.filePromise", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "No data available to materialize file promise"
+                ]))
+                return
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
+        }
+    }
+
+    private let strongDelegate: DataBackingDelegate
+    private let inlineRepresentations: [NSPasteboard.PasteboardType: Data]
+    private let inlineStrings: [NSPasteboard.PasteboardType: String]
+
+    init(
+        fileType: UTType,
+        suggestedFileName: String,
+        inlineRepresentations: [NSPasteboard.PasteboardType: Data] = [:],
+        inlineStrings: [NSPasteboard.PasteboardType: String] = [:],
+        dataProvider: @escaping @Sendable () -> Data?
+    ) {
+        let backing = DataBackingDelegate(suggestedFileName: suggestedFileName, dataProvider: dataProvider)
+        self.strongDelegate = backing
+        self.inlineRepresentations = inlineRepresentations
+        self.inlineStrings = inlineStrings
+        super.init()
+        self.fileType = fileType.identifier
+        self.delegate = backing
+    }
+
+    override init() {
+        let backing = DataBackingDelegate(suggestedFileName: "HoldV-Item.dat", dataProvider: { nil })
+        self.strongDelegate = backing
+        self.inlineRepresentations = [:]
+        self.inlineStrings = [:]
+        super.init()
+    }
+
+    override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        var types = super.writableTypes(for: pasteboard)
+        for t in inlineRepresentations.keys where !types.contains(t) {
+            types.append(t)
+        }
+        for t in inlineStrings.keys where !types.contains(t) {
+            types.append(t)
+        }
+        return types
+    }
+
+    override func writingOptions(forType type: NSPasteboard.PasteboardType, pasteboard: NSPasteboard) -> NSPasteboard.WritingOptions {
+        if inlineRepresentations[type] != nil || inlineStrings[type] != nil {
+            return []
+        }
+        return super.writingOptions(forType: type, pasteboard: pasteboard)
+    }
+
+    override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        if let data = inlineRepresentations[type] {
+            return data
+        }
+        if let str = inlineStrings[type] {
+            return str
+        }
+        return super.pasteboardPropertyList(forType: type)
+    }
+
+    static func makeTimestampedFileName(prefix: String, ext: String) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let safePrefix = prefix
+            .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return "\(safePrefix.isEmpty ? "HoldV" : safePrefix)-\(df.string(from: Date())).\(ext)"
+    }
+}
+
+/// Native AppKit click + Force Touch + drag-and-drop overlay placed over each clipboard row.
+/// - Normal click commits paste; Option-click pastes plain text; right-click opens lazy native NSMenu.
+/// - Force Touch (stage 2 deep click) smoothly opens the Liquid Glass Radial Wheel right under the cursor.
+/// - Images, Data-URI images, and inline SVGs use lazy `NSFilePromiseProvider` (zero eager temp disk files!).
+/// - Files use real macOS `NSDraggingSession`; text uses a silky floating drag ghost.
 final class RowClickAndDragNSView: NSView, NSDraggingSource {
     var item: ClipboardItem?
     var displayTitle: String = ""
     var blobs: BlobStorage?
+    var hydrateItem: ((ClipboardItem) -> ClipboardItem)?
 
+    var onHoverChanged: ((Bool) -> Void)? {
+        didSet {
+            if onHoverChanged == nil {
+                teardownTrackingArea()
+            } else if hoverTrackingArea == nil, window != nil {
+                updateTrackingAreas()
+            }
+        }
+    }
     var onPressedChanged: ((Bool) -> Void)?
     var onClick: ((_ isOptionHeld: Bool) -> Void)?
+    var onForceTouch: ((_ screenPoint: NSPoint) -> Void)?
     var onDragBegan: (() -> Void)?
     var onDragOutsideChanged: ((Bool) -> Void)?
     var onDragFinished: ((RowDragCompletion) -> Void)?
+    var onBuildContextMenu: (() -> NSMenu?)?
 
+    private var hoverTrackingArea: NSTrackingArea?
     private var mouseDownEvent: NSEvent?
     private var didBeginDrag = false
+    private var didTriggerForceTouch = false
     private var isGhostDraggingText = false
     private var lastReportedOutside = false
     private var activeDraggedItem: ClipboardItem?
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryDeepClick)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        // Pass right-click & Ctrl+click straight through to SwiftUI's .contextMenu
-        if let event = NSApp.currentEvent {
-            if event.type == .rightMouseDown || event.type == .rightMouseUp
-                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
-                return nil
-            }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            teardownTrackingArea()
         }
-        return super.hitTest(point)
+    }
+
+    func teardownTrackingArea() {
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+            self.hoverTrackingArea = nil
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        teardownTrackingArea()
+        guard onHoverChanged != nil, window != nil else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    private func isValidLiveHoverEvent(_ event: NSEvent) -> Bool {
+        guard onHoverChanged != nil,
+              let win = window,
+              event.window === win,
+              !isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        guard !visibleRect.isEmpty, visibleRect.contains(local), bounds.contains(local) else {
+            return false
+        }
+        if let hit = win.contentView?.hitTest(event.locationInWindow),
+           hit is RowClickAndDragNSView,
+           hit !== self {
+            return false
+        }
+        return true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isValidLiveHoverEvent(event) else { return }
+        onHoverChanged?(true)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isValidLiveHoverEvent(event) else { return }
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard onHoverChanged != nil else { return }
+        // Ignore transient exits into sibling overlay controls (e.g. the trailing Pin button inside the same row)
+        let local = convert(event.locationInWindow, from: nil)
+        if !bounds.contains(local) {
+            onHoverChanged?(false)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onBuildContextMenu?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = onBuildContextMenu?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        super.rightMouseDown(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
-        // Control+Click opens SwiftUI's contextMenu cleanly
-        if event.modifierFlags.contains(.control) {
-            super.mouseDown(with: event)
+        if event.modifierFlags.contains(.control), let menu = onBuildContextMenu?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
             return
         }
         mouseDownEvent = event
         didBeginDrag = false
+        didTriggerForceTouch = false
         isGhostDraggingText = false
         lastReportedOutside = false
         onPressedChanged?(true)
     }
 
+    override func pressureChange(with event: NSEvent) {
+        guard !didBeginDrag, !didTriggerForceTouch, mouseDownEvent != nil else { return }
+        if event.stage >= 2 {
+            didTriggerForceTouch = true
+            mouseDownEvent = nil
+            onPressedChanged?(false)
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            onForceTouch?(NSEvent.mouseLocation)
+        }
+    }
+
     override func mouseDragged(with event: NSEvent) {
+        if didTriggerForceTouch { return }
         if isGhostDraggingText {
             updateVisualTextDrag(at: NSEvent.mouseLocation)
             return
@@ -310,14 +530,23 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
         }
 
         didBeginDrag = true
-        activeDraggedItem = item
+        let resolvedItem = hydrateItem?(item) ?? item
+        activeDraggedItem = resolvedItem
         mouseDownEvent = nil
         onPressedChanged?(false)
 
-        // Text-like items: smooth visual drag ghost + direct click-and-paste on release!
-        if item.kind != .file && item.kind != .image {
+        let supportsLazyFilePromise: Bool = {
+            if resolvedItem.kind == .file || resolvedItem.kind == .image { return true }
+            if resolvedItem.kind == .text || resolvedItem.kind == .code {
+                return Base64Inspector.detectInlineImage(in: resolvedItem.plainText) != nil
+            }
+            return false
+        }()
+
+        // Pure text items: smooth visual drag ghost + direct click-and-paste on release!
+        if !supportsLazyFilePromise {
             let ghost = Self.makeGhostImage(
-                for: item,
+                for: resolvedItem,
                 title: displayTitle,
                 blobs: blobs,
                 filePreviewPath: nil
@@ -339,9 +568,9 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
             return
         }
 
-        // Files & Images: real macOS NSDraggingSession
+        // Files, Images, Data-URI Images & Inline SVGs: real macOS NSDraggingSession with lazy NSFilePromiseProvider
         let draggingItems = Self.makeDraggingItems(
-            for: item,
+            for: resolvedItem,
             displayTitle: displayTitle,
             blobs: blobs,
             anchorInView: convert(downEvent.locationInWindow, from: nil)
@@ -358,6 +587,12 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if didTriggerForceTouch {
+            didTriggerForceTouch = false
+            mouseDownEvent = nil
+            onPressedChanged?(false)
+            return
+        }
         if isGhostDraggingText {
             let cursor = NSEvent.mouseLocation
             let draggedItem = activeDraggedItem ?? item
@@ -481,16 +716,18 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
                   let pngData = blobs.loadData(forKey: key) else {
                 return []
             }
-            let pbItem = NSPasteboardItem()
-            if let tempFileURL = writeFriendlyTempPNG(data: pngData) {
-                pbItem.setString(tempFileURL.absoluteString, forType: .fileURL)
-            }
-            pbItem.setData(pngData, forType: .png)
+            var inlineReps: [NSPasteboard.PasteboardType: Data] = [.png: pngData]
             if let nsImg = NSImage(data: pngData), let tiff = nsImg.tiffRepresentation {
-                pbItem.setData(tiff, forType: .tiff)
+                inlineReps[.tiff] = tiff
             }
+            let promise = HoldVFilePromiseProvider(
+                fileType: .png,
+                suggestedFileName: HoldVFilePromiseProvider.makeTimestampedFileName(prefix: "HoldV-Image", ext: "png"),
+                inlineRepresentations: inlineReps,
+                dataProvider: { pngData }
+            )
 
-            let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
+            let dragItem = NSDraggingItem(pasteboardWriter: promise)
             let ghost = makeGhostImage(for: item, title: displayTitle, blobs: blobs, filePreviewPath: nil)
             let origin = NSPoint(
                 x: anchorInView.x - ghost.size.width * 0.5,
@@ -529,6 +766,42 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
             return [dragItem]
 
         case .text, .code, .color:
+            if let detected = Base64Inspector.detectInlineImage(in: item.plainText) {
+                if detected.isSVG {
+                    let svgData = detected.data
+                    let svgString = String(data: svgData, encoding: .utf8) ?? item.plainText
+                    let promise = HoldVFilePromiseProvider(
+                        fileType: .svg,
+                        suggestedFileName: HoldVFilePromiseProvider.makeTimestampedFileName(prefix: "HoldV-Vector", ext: "svg"),
+                        inlineStrings: [.string: svgString],
+                        dataProvider: { svgData }
+                    )
+                    let dragItem = NSDraggingItem(pasteboardWriter: promise)
+                    let ghost = makeGhostImage(for: item, title: "SVG Vector", blobs: blobs, filePreviewPath: nil)
+                    let origin = NSPoint(x: anchorInView.x - ghost.size.width * 0.35, y: anchorInView.y - ghost.size.height * 0.5)
+                    dragItem.setDraggingFrame(NSRect(origin: origin, size: ghost.size), contents: ghost)
+                    return [dragItem]
+                } else {
+                    let imgData = detected.data
+                    let utType = UTType(filenameExtension: detected.fileExtension) ?? .png
+                    var inlineReps: [NSPasteboard.PasteboardType: Data] = [.png: imgData]
+                    if let nsImg = NSImage(data: imgData), let tiff = nsImg.tiffRepresentation {
+                        inlineReps[.tiff] = tiff
+                    }
+                    let promise = HoldVFilePromiseProvider(
+                        fileType: utType,
+                        suggestedFileName: HoldVFilePromiseProvider.makeTimestampedFileName(prefix: "HoldV-Image", ext: detected.fileExtension),
+                        inlineRepresentations: inlineReps,
+                        dataProvider: { imgData }
+                    )
+                    let dragItem = NSDraggingItem(pasteboardWriter: promise)
+                    let ghost = (NSImage(data: imgData).map { roundedThumbnailGhost(image: $0, maxSize: NSSize(width: 96, height: 68)) })
+                        ?? makeGhostImage(for: item, title: displayTitle, blobs: blobs, filePreviewPath: nil)
+                    let origin = NSPoint(x: anchorInView.x - ghost.size.width * 0.5, y: anchorInView.y - ghost.size.height * 0.5)
+                    dragItem.setDraggingFrame(NSRect(origin: origin, size: ghost.size), contents: ghost)
+                    return [dragItem]
+                }
+            }
             return [makeTextDraggingItem(text: item.plainText, title: displayTitle, item: item, blobs: blobs, anchor: anchorInView)]
         }
     }
@@ -553,14 +826,33 @@ final class RowClickAndDragNSView: NSView, NSDraggingSource {
     private static func writeFriendlyTempPNG(data: Data) -> URL? {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("HoldV-Drag", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let df = DateFormatter()
-        df.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        let dest = dir.appendingPathComponent("HoldV-\(df.string(from: Date())).png")
+        pruneStaleTempFiles(in: dir, maxAgeSeconds: 3600)
+        let ms = Int64(Date().timeIntervalSince1970 * 1000)
+        let suffix = UUID().uuidString.prefix(6)
+        let dest = dir.appendingPathComponent("HoldV-\(ms)-\(suffix).png")
         do {
             try data.write(to: dest, options: .atomic)
             return dest
         } catch {
             return nil
+        }
+    }
+
+    private static func pruneStaleTempFiles(in dir: URL, maxAgeSeconds: TimeInterval) {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+            for url in items {
+                let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if modified < cutoff {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 
@@ -647,11 +939,15 @@ struct RowClickAndDragOverlay: NSViewRepresentable {
     let item: ClipboardItem
     let displayTitle: String
     let blobs: BlobStorage
+    var hydrateItem: ((ClipboardItem) -> ClipboardItem)? = nil
+    var onHoverChanged: ((Bool) -> Void)? = nil
     let onPressedChanged: (Bool) -> Void
     let onClick: (Bool) -> Void
+    var onForceTouch: ((NSPoint) -> Void)? = nil
     let onDragBegan: () -> Void
     let onDragOutsideChanged: (Bool) -> Void
     let onDragFinished: (RowDragCompletion) -> Void
+    let onBuildContextMenu: () -> NSMenu?
 
     func makeNSView(context: Context) -> RowClickAndDragNSView {
         let view = RowClickAndDragNSView()
@@ -663,15 +959,334 @@ struct RowClickAndDragOverlay: NSViewRepresentable {
         apply(to: nsView)
     }
 
+    static func dismantleNSView(_ nsView: RowClickAndDragNSView, coordinator: ()) {
+        nsView.onHoverChanged = nil
+        nsView.teardownTrackingArea()
+    }
+
     private func apply(to view: RowClickAndDragNSView) {
         view.item = item
         view.displayTitle = displayTitle
         view.blobs = blobs
+        view.hydrateItem = hydrateItem
+        view.onHoverChanged = onHoverChanged
         view.onPressedChanged = onPressedChanged
         view.onClick = onClick
+        view.onForceTouch = onForceTouch
         view.onDragBegan = onDragBegan
         view.onDragOutsideChanged = onDragOutsideChanged
         view.onDragFinished = onDragFinished
+        view.onBuildContextMenu = onBuildContextMenu
+    }
+}
+
+/// Zero-interference Force Touch listener (`hitTest == nil`) for Quick Peek views:
+/// - Passes 100% of clicks, drags, scroll gestures, and Live Text selections through untouched.
+/// - Detects stage-2 MacBook trackpad Force Click inside bounds and invokes `onDeepPress(view, localPoint)`.
+struct ForceTouchMonitorOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    let onDeepPress: @MainActor (NSView, NSPoint) -> Void
+
+    final class MonitorNSView: NSView {
+        var isEnabled: Bool = true
+        var onDeepPress: (@MainActor (NSView, NSPoint) -> Void)?
+        nonisolated(unsafe) private var monitor: Any?
+        private var armedForNextStage2 = true
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            installMonitorIfNeeded()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                removeMonitor()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        private func installMonitorIfNeeded() {
+            guard window != nil, monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .pressure) { [weak self] event in
+                guard let self, self.isEnabled, let win = self.window, win.isVisible, event.window === win else {
+                    return event
+                }
+                if event.stage <= 1 {
+                    self.armedForNextStage2 = true
+                    return event
+                }
+                guard event.stage >= 2, self.armedForNextStage2 else { return event }
+                let local = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(local) else { return event }
+                self.armedForNextStage2 = false
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+                self.onDeepPress?(self, local)
+                return event
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> MonitorNSView {
+        let v = MonitorNSView()
+        v.isEnabled = isEnabled
+        v.onDeepPress = onDeepPress
+        return v
+    }
+
+    func updateNSView(_ nsView: MonitorNSView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.onDeepPress = onDeepPress
+    }
+}
+
+/// Lazy `NSFilePromiseProvider` drag-out handle placed over processed Magic Wand images in Quick Peek
+/// so lifted stickers, redacted images, polished cards, and scanned docs can be dragged directly to
+/// Keynote, Figma, WeChat, or Finder without creating temp files until drop.
+struct MagicImageFilePromiseDragOverlay: NSViewRepresentable {
+    let pngDataProvider: @MainActor () -> Data
+    let previewImage: NSImage
+    let filePrefix: String
+
+    final class DragHostNSView: NSView, NSDraggingSource {
+        var pngDataProvider: (@MainActor () -> Data)?
+        var previewImage: NSImage?
+        var filePrefix: String = "HoldV-Magic"
+        private var mouseDownEvent: NSEvent?
+        private var didBeginDrag = false
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            mouseDownEvent = event
+            didBeginDrag = false
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let down = mouseDownEvent, !didBeginDrag, let provider = pngDataProvider else { return }
+            let d = hypot(event.locationInWindow.x - down.locationInWindow.x, event.locationInWindow.y - down.locationInWindow.y)
+            guard d >= 6 else { return }
+            didBeginDrag = true
+            mouseDownEvent = nil
+
+            let dataCopy = provider()
+            guard !dataCopy.isEmpty else { return }
+            let inlineReps: [NSPasteboard.PasteboardType: Data] = [.png: dataCopy]
+            let promise = HoldVFilePromiseProvider(
+                fileType: .png,
+                suggestedFileName: HoldVFilePromiseProvider.makeTimestampedFileName(prefix: filePrefix, ext: "png"),
+                inlineRepresentations: inlineReps,
+                dataProvider: { dataCopy }
+            )
+            let dragItem = NSDraggingItem(pasteboardWriter: promise)
+            let anchor = convert(down.locationInWindow, from: nil)
+            let ghostSize: NSSize
+            let ghostImage: NSImage
+            if let previewImage {
+                let aspect = max(previewImage.size.width, 1) / max(previewImage.size.height, 1)
+                let maxSide: CGFloat = 112
+                ghostSize = aspect >= 1
+                    ? NSSize(width: maxSide, height: max(36, maxSide / aspect))
+                    : NSSize(width: max(36, maxSide * aspect), height: maxSide)
+                ghostImage = NSImage(size: ghostSize, flipped: false) { rect in
+                    previewImage.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.94)
+                    return true
+                }
+            } else {
+                ghostSize = NSSize(width: 84, height: 84)
+                ghostImage = NSImage(size: ghostSize)
+            }
+            dragItem.setDraggingFrame(
+                NSRect(x: anchor.x - ghostSize.width / 2, y: anchor.y - ghostSize.height / 2, width: ghostSize.width, height: ghostSize.height),
+                contents: ghostImage
+            )
+            let session = beginDraggingSession(with: [dragItem], event: down, source: self)
+            session.animatesToStartingPositionsOnCancelOrFail = true
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            mouseDownEvent = nil
+            didBeginDrag = false
+        }
+
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+            [.copy, .generic]
+        }
+    }
+
+    func makeNSView(context: Context) -> DragHostNSView {
+        let v = DragHostNSView()
+        v.pngDataProvider = pngDataProvider
+        v.previewImage = previewImage
+        v.filePrefix = filePrefix
+        return v
+    }
+
+    func updateNSView(_ nsView: DragHostNSView, context: Context) {
+        nsView.pngDataProvider = pngDataProvider
+        nsView.previewImage = previewImage
+        nsView.filePrefix = filePrefix
+    }
+}
+
+/// Real AppKit-backed 22×22 circular Share orb so `NSSharingServicePicker.show(relativeTo:of:preferredEdge:)`
+/// anchors pixel-accurately to the Share button inside the non-activating Quick Peek panel without dismissing HoldV.
+struct NativeShareOrbControl: NSViewRepresentable {
+    let isDark: Bool
+    let onShare: @MainActor (NSView) -> Void
+
+    final class OrbNSView: NSView {
+        var isDark: Bool = true { didSet { needsDisplay = true } }
+        var onShare: (@MainActor (NSView) -> Void)?
+        private var isHovered = false { didSet { needsDisplay = true } }
+        private var isPressed = false { didSet { needsDisplay = true } }
+        private var trackingArea: NSTrackingArea?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            isHovered = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            isHovered = false
+            isPressed = false
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            isPressed = true
+            LiveTextSelectionBridge.shared.markDataDetectorInteraction()
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            let wasPressed = isPressed
+            isPressed = false
+            guard wasPressed else { return }
+            let local = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(local) else { return }
+            onShare?(self)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let circleRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(ovalIn: circleRect)
+
+            let fillAlpha: CGFloat
+            if isPressed {
+                fillAlpha = isDark ? 0.20 : 0.13
+            } else if isHovered {
+                fillAlpha = isDark ? 0.16 : 0.10
+            } else {
+                fillAlpha = isDark ? 0.10 : 0.06
+            }
+            NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+            path.fill()
+
+            NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.08).setStroke()
+            path.lineWidth = 0.55
+            path.stroke()
+
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            let iconAlpha: CGFloat = isDark ? 0.82 : 0.74
+            if let symbol = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share")?
+                .withSymbolConfiguration(config) {
+                let tinted = NSImage(size: symbol.size, flipped: false) { r in
+                    symbol.draw(in: r)
+                    NSColor.labelColor.withAlphaComponent(iconAlpha).set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                let drawRect = NSRect(
+                    x: (bounds.width - symbol.size.width) * 0.5,
+                    y: (bounds.height - symbol.size.height) * 0.5 + 0.5,
+                    width: symbol.size.width,
+                    height: symbol.size.height
+                )
+                tinted.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> OrbNSView {
+        let v = OrbNSView()
+        v.isDark = isDark
+        v.onShare = onShare
+        return v
+    }
+
+    func updateNSView(_ nsView: OrbNSView, context: Context) {
+        nsView.isDark = isDark
+        nsView.onShare = onShare
+    }
+}
+
+/// Zero-overhead closure-backed NSMenuItem builder for lazy AppKit context menus (0ms cost during scrolling).
+enum ClosureMenuItem {
+    private final class TargetBox: NSObject {
+        let handler: @MainActor () -> Void
+        init(_ handler: @escaping @MainActor () -> Void) { self.handler = handler }
+        @objc func invoke() { handler() }
+    }
+
+    static func make(
+        title: String,
+        symbol: String? = nil,
+        isDestructive: Bool = false,
+        handler: @escaping @MainActor () -> Void
+    ) -> NSMenuItem {
+        let box = TargetBox(handler)
+        let item = NSMenuItem(title: title, action: #selector(TargetBox.invoke), keyEquivalent: "")
+        item.target = box
+        item.representedObject = box
+        if let symbol,
+           let baseImage = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            if isDestructive {
+                let redConfig = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
+                item.image = baseImage.withSymbolConfiguration(redConfig) ?? baseImage
+            } else {
+                item.image = baseImage
+            }
+        }
+        if isDestructive {
+            item.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.foregroundColor: NSColor.systemRed]
+            )
+        }
+        return item
     }
 }
 
@@ -679,22 +1294,61 @@ struct RowClickAndDragOverlay: NSViewRepresentable {
 final class QRCodeGenerator {
     static let shared = QRCodeGenerator()
 
-    private let context = CIContext(options: [.useSoftwareRenderer: false])
-    private let cache = NSCache<NSString, NSImage>()
+    private nonisolated static let qrQueue = DispatchQueue(label: "com.holdv.qr.render", qos: .userInitiated)
+    private nonisolated static let sharedContext = CIContext(options: [.useSoftwareRenderer: false])
+    private nonisolated(unsafe) let cache = NSCache<NSString, NSImage>()
 
     private init() {
         cache.countLimit = 40
+        cache.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    /// Instant O(1) memory-only lookup safe to invoke inside SwiftUI `body` with zero CoreImage work.
+    func cachedQRImage(for text: String, dimension: CGFloat = 188) -> NSImage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 1400 else { return nil }
+        let key = "\(Int(dimension))|\(trimmed)" as NSString
+        return cache.object(forKey: key)
+    }
+
+    /// Renders a QR code off the main thread on cache miss, caching the resulting `NSImage`.
+    func generateQRImageAsync(for text: String, dimension: CGFloat = 188) async -> NSImage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 1400 else { return nil }
+        let key = "\(Int(dimension))|\(trimmed)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        let cgImage: CGImage? = await withCheckedContinuation { continuation in
+            Self.qrQueue.async {
+                let rendered = Self.renderQRCGImage(trimmed: trimmed, dimension: dimension)
+                continuation.resume(returning: rendered)
+            }
+        }
+        guard let cgImage else { return nil }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: dimension, height: dimension))
+        let cost = max(1, Int(cgImage.bytesPerRow * cgImage.height))
+        cache.setObject(nsImage, forKey: key, cost: cost)
+        return nsImage
     }
 
     func qrImage(for text: String, dimension: CGFloat = 188) -> NSImage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 1400 else { return nil }
 
-        let key = "\(trimmed.hashValue)-\(Int(dimension))" as NSString
+        let key = "\(Int(dimension))|\(trimmed)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
 
+        guard let cgImage = Self.renderQRCGImage(trimmed: trimmed, dimension: dimension) else { return nil }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: dimension, height: dimension))
+        let cost = max(1, Int(cgImage.bytesPerRow * cgImage.height))
+        cache.setObject(nsImage, forKey: key, cost: cost)
+        return nsImage
+    }
+
+    private nonisolated static func renderQRCGImage(trimmed: String, dimension: CGFloat) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(trimmed.utf8)
         filter.correctionLevel = "M"
@@ -702,21 +1356,23 @@ final class QRCodeGenerator {
         guard let output = filter.outputImage else { return nil }
         let scale = max(1, floor(dimension / max(output.extent.width, 1)))
         let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: dimension, height: dimension))
-        cache.setObject(nsImage, forKey: key)
-        return nsImage
+        return sharedContext.createCGImage(scaled, from: scaled.extent)
     }
 }
 
-/// Coordinates active VisionKit Live Text selection inside Quick Peek with Cmd+C and the 1-click Copy button.
+/// Coordinates active VisionKit Live Text selection and Data Detector popover/menu interactions
+/// inside Quick Peek with Cmd+C, the 1-click Copy button, and FloatingPanelController focus retention.
 @Observable
 final class LiveTextSelectionBridge {
     static let shared = LiveTextSelectionBridge()
 
     private(set) var activeItemID: UUID?
     private(set) var selectedText: String = ""
+    private(set) var isOverlayMenuOpen: Bool = false
+    private(set) var lastDataDetectorInteractionAt: Date = .distantPast
+
+    @ObservationIgnored
+    var hitTestInteractiveOverlay: ((NSWindow, NSPoint) -> Bool)?
 
     private init() {}
 
@@ -724,6 +1380,29 @@ final class LiveTextSelectionBridge {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         self.activeItemID = trimmed.isEmpty ? nil : itemID
         self.selectedText = trimmed
+    }
+
+    func markDataDetectorInteraction() {
+        lastDataDetectorInteractionAt = Date()
+    }
+
+    func setOverlayMenuOpen(_ open: Bool) {
+        isOverlayMenuOpen = open
+        // Bump interaction timestamp on both open and close: choosing an item such as
+        // "Create Event…" from a Data Detectors menu opens an XPC NSPopover right after close.
+        lastDataDetectorInteractionAt = Date()
+    }
+
+    @discardableResult
+    func markInteractionIfInteractive(in window: NSWindow, windowPoint: NSPoint) -> Bool {
+        guard hitTestInteractiveOverlay?(window, windowPoint) == true else { return false }
+        markDataDetectorInteraction()
+        return true
+    }
+
+    func resetTransientInteractionState() {
+        isOverlayMenuOpen = false
+        lastDataDetectorInteractionAt = .distantPast
     }
 
     func clear(for itemID: UUID? = nil) {

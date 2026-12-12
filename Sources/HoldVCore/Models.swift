@@ -12,13 +12,13 @@ public enum ContentKind: String, Codable, Sendable, CaseIterable, Hashable {
 
     public var displayName: String {
         switch self {
-        case .text: L10n.pick(zh: "文本", en: "Text", ja: "テキスト", ko: "텍스트", es: "Texto")
-        case .richText: L10n.pick(zh: "富文本", en: "Rich Text", ja: "リッチテキスト", ko: "서식 있는 텍스트", es: "Texto enriquecido")
-        case .link: L10n.pick(zh: "链接", en: "Link", ja: "リンク", ko: "링크", es: "Enlace")
-        case .code: L10n.pick(zh: "代码", en: "Code", ja: "コード", ko: "코드", es: "Código")
-        case .color: L10n.pick(zh: "颜色", en: "Color", ja: "カラー", ko: "색상", es: "Color")
-        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
-        case .file: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
+        case .text: L10n.pick(zh: "文本", en: "Text")
+        case .richText: L10n.pick(zh: "富文本", en: "Rich Text")
+        case .link: L10n.pick(zh: "链接", en: "Link")
+        case .code: L10n.pick(zh: "代码", en: "Code")
+        case .color: L10n.pick(zh: "颜色", en: "Color")
+        case .image: L10n.pick(zh: "图片", en: "Image")
+        case .file: L10n.pick(zh: "文件", en: "File")
         }
     }
 
@@ -60,12 +60,12 @@ public enum CategoryFilter: String, Sendable, CaseIterable, Identifiable, Hashab
 
     public var title: String {
         switch self {
-        case .all: L10n.pick(zh: "全部", en: "All", ja: "すべて", ko: "전체", es: "Todo")
-        case .pinned: L10n.pick(zh: "置顶", en: "Pinned", ja: "ピン留め", ko: "고정됨", es: "Fijados")
-        case .text: L10n.pick(zh: "文本", en: "Text", ja: "テキスト", ko: "텍스트", es: "Texto")
-        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
-        case .file: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
-        case .link: L10n.pick(zh: "链接", en: "Link", ja: "リンク", ko: "링크", es: "Enlace")
+        case .all: L10n.pick(zh: "全部", en: "All")
+        case .pinned: L10n.pick(zh: "置顶", en: "Pinned")
+        case .text: L10n.pick(zh: "文本", en: "Text")
+        case .image: L10n.pick(zh: "图片", en: "Image")
+        case .file: L10n.pick(zh: "文件", en: "File")
+        case .link: L10n.pick(zh: "链接", en: "Link")
         }
     }
 
@@ -206,12 +206,32 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
     public var customAlias: String?
     /// First QR/barcode payload recognized inside an image or video frame.
     public var detectedQRPayload: String?
+    /// True when captured via Apple Universal Clipboard (Handoff from nearby iPhone/iPad).
+    public var isRemoteHandoff: Bool
+    /// Exact character count of the full plainText (accurate even when `hasExternalBody == true`).
+    public let charCount: Int
+    /// Exact line count of the full plainText (accurate even when `hasExternalBody == true`).
+    public let lineCount: Int
+    /// True when full text/OCR lives in `clipboard_bodies` and `plainText` currently holds the hot preview prefix.
+    public let hasExternalBody: Bool
+
+    /// Fast O(N) zero-allocation UTF-8 newline counter (`\n` count + 1).
+    @inlinable
+    public static func fastLineCount(of text: String) -> Int {
+        var count = 1
+        for byte in text.utf8 where byte == 0x0A {
+            count &+= 1
+        }
+        return count
+    }
 
     /// Current schema version of background content indexing:
     /// - 0: never indexed
     /// - 1: OCR + visual tags + document text (v1.1.1)
     /// - 2: adds dedicated QR/barcode payload extraction for images and video keyframes (v1.1.2+)
-    public static let currentContentIndexVersion: Int = 2
+    /// - 3: adds copy-time spatial pre-detection capability tags (table, privacy/face, QR, document, subject)
+    /// - 4: adds code screenshot tag, document quad pre-detection, and archive pre-scan
+    public static let currentContentIndexVersion: Int = 4
 
     public init(
         id: UUID = UUID(),
@@ -239,7 +259,11 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         contentIndexedAt: Date? = nil,
         contentIndexVersion: Int = 0,
         customAlias: String? = nil,
-        detectedQRPayload: String? = nil
+        detectedQRPayload: String? = nil,
+        isRemoteHandoff: Bool = false,
+        charCount: Int? = nil,
+        lineCount: Int? = nil,
+        hasExternalBody: Bool = false
     ) {
         self.id = id
         self.contentHash = contentHash
@@ -267,6 +291,92 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         self.contentIndexVersion = contentIndexVersion
         self.customAlias = customAlias
         self.detectedQRPayload = detectedQRPayload
+        self.isRemoteHandoff = isRemoteHandoff
+        self.charCount = charCount ?? plainText.count
+        self.lineCount = lineCount ?? Self.fastLineCount(of: plainText)
+        self.hasExternalBody = hasExternalBody
+    }
+
+    /// Returns a hydrated copy containing the full `plainText` and `ocrText` loaded from `clipboard_bodies`.
+    public func withHydratedBody(plainText fullPlainText: String, ocrText fullOCRText: String? = nil) -> ClipboardItem {
+        return ClipboardItem(
+            id: id,
+            contentHash: contentHash,
+            kind: kind,
+            plainText: fullPlainText,
+            title: title,
+            imageBlobKey: imageBlobKey,
+            thumbnailBlobKey: thumbnailBlobKey,
+            rtfBlobKey: rtfBlobKey,
+            htmlBlobKey: htmlBlobKey,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            byteSize: byteSize,
+            filePaths: filePaths,
+            sourceAppBundleID: sourceAppBundleID,
+            sourceAppName: sourceAppName,
+            isPinned: isPinned,
+            useCount: useCount,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            lastUsedAt: lastUsedAt,
+            ocrText: fullOCRText ?? ocrText,
+            visualTags: visualTags,
+            contentIndexedAt: contentIndexedAt,
+            contentIndexVersion: contentIndexVersion,
+            customAlias: customAlias,
+            detectedQRPayload: detectedQRPayload,
+            isRemoteHandoff: isRemoteHandoff,
+            charCount: fullPlainText.count,
+            lineCount: Self.fastLineCount(of: fullPlainText),
+            hasExternalBody: false
+        )
+    }
+
+    /// Returns a compact hot-list copy keeping only preview prefixes in RAM when `plainText` or `ocrText`
+    /// exceeds the inline limits, while preserving exact `charCount` / `lineCount` and marking `hasExternalBody = true`.
+    public func withHotPreview(textLimit: Int = 2048, ocrLimit: Int = 1024) -> ClipboardItem {
+        let trimPlain = plainText.count > textLimit
+        let trimOCR = (ocrText?.count ?? 0) > ocrLimit
+        guard trimPlain || trimOCR else { return self }
+        let previewPlain = trimPlain ? String(plainText.prefix(textLimit)) : plainText
+        let previewOCR: String? = if let ocr = ocrText {
+            trimOCR ? String(ocr.prefix(ocrLimit)) : ocr
+        } else {
+            nil
+        }
+        return ClipboardItem(
+            id: id,
+            contentHash: contentHash,
+            kind: kind,
+            plainText: previewPlain,
+            title: title,
+            imageBlobKey: imageBlobKey,
+            thumbnailBlobKey: thumbnailBlobKey,
+            rtfBlobKey: rtfBlobKey,
+            htmlBlobKey: htmlBlobKey,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            byteSize: byteSize,
+            filePaths: filePaths,
+            sourceAppBundleID: sourceAppBundleID,
+            sourceAppName: sourceAppName,
+            isPinned: isPinned,
+            useCount: useCount,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            lastUsedAt: lastUsedAt,
+            ocrText: previewOCR,
+            visualTags: visualTags,
+            contentIndexedAt: contentIndexedAt,
+            contentIndexVersion: contentIndexVersion,
+            customAlias: customAlias,
+            detectedQRPayload: detectedQRPayload,
+            isRemoteHandoff: isRemoteHandoff,
+            charCount: charCount,
+            lineCount: lineCount,
+            hasExternalBody: true
+        )
     }
 
     public var colorDescriptor: ColorDescriptor? {
@@ -299,8 +409,9 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
             if Self.imageFileExtensions.contains(ext) { return true }
             if Self.videoFileExtensions.contains(ext) { return true }
             if ext == "pdf" { return true }
-            if ["docx", "xlsx", "pptx", "rtf"].contains(ext) { return true }
-            if FilePreviewCategory.classify(path: path) == .textCode { return true }
+            if ["docx", "xlsx", "pptx", "rtf", "rtfd", "doc"].contains(ext) { return true }
+            let fileCat = FilePreviewCategory.classify(path: path)
+            if fileCat == .textCode || fileCat == .archive { return true }
             return false
         default:
             return false
@@ -321,8 +432,25 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         }
     }
 
+    /// Copy-time pre-detected image/media capability tags (`table`, `privacy`, `face`, `qr`, `document`, `palette`, `subject`).
+    public var preDetectedCapabilities: Set<ImageCapabilityTag> {
+        var tags = ImageCapabilityTag.decode(from: visualTags)
+        if let qr = detectedQRPayload?.trimmingCharacters(in: .whitespacesAndNewlines), !qr.isEmpty {
+            tags.insert(.qr)
+        }
+        return tags
+    }
+
+    public func hasPreDetectedCapability(_ tag: ImageCapabilityTag) -> Bool {
+        preDetectedCapabilities.contains(tag)
+    }
+
+    public var primaryPreDetectedTag: ImageCapabilityTag? {
+        ImageCapabilityTag.primaryDisplayTag(from: preDetectedCapabilities)
+    }
+
     /// Whether the background indexer should schedule this item (either never indexed,
-    /// or a legacy v1 image/video awaiting one-time v2 QR backfill).
+    /// or a legacy image/video awaiting one-time v4 capability pre-detection backfill).
     public var needsContentIndexing: Bool {
         guard isEligibleForContentIndexing else { return false }
         if contentIndexedAt == nil {
@@ -352,22 +480,64 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         return FilePreviewCategory.classify(path: path)
     }
 
+    /// Fast O(1) prefix check for `data:image/...;base64,` without allocating or decoding the full Base64 payload.
+    public var hasDataURIImagePrefix: Bool {
+        guard kind == .text || kind == .code || kind == .link else { return false }
+        let utf8 = plainText.utf8
+        var idx = utf8.startIndex
+        while idx < utf8.endIndex {
+            let b = utf8[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                idx = utf8.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard idx < utf8.endIndex else { return false }
+        let limit = utf8.index(idx, offsetBy: 64, limitedBy: utf8.endIndex) ?? utf8.endIndex
+        let head = String(decoding: utf8[idx..<limit], as: UTF8.self)
+        return head.hasPrefix("data:image/") && head.contains(";base64,")
+    }
+
     public var isImageLike: Bool {
-        kind == .image || singleImageFilePath != nil || decodedDataURIImageData != nil || isInlineSVG
+        if kind == .image { return true }
+        if kind == .file {
+            guard filePaths.count == 1, let path = filePaths.first else { return false }
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            return Self.imageFileExtensions.contains(ext) && FileManager.default.fileExists(atPath: path)
+        }
+        return hasDataURIImagePrefix || isInlineSVG
     }
 
     public var isInlineSVG: Bool {
         guard kind == .code || kind == .text else { return false }
-        let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed.hasPrefix("<svg") && trimmed.contains("</svg>")
+        let utf8 = plainText.utf8
+        var idx = utf8.startIndex
+        while idx < utf8.endIndex {
+            let b = utf8[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                idx = utf8.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard idx < utf8.endIndex else { return false }
+        let limit = utf8.index(idx, offsetBy: 32, limitedBy: utf8.endIndex) ?? utf8.endIndex
+        let head = String(decoding: utf8[idx..<limit], as: UTF8.self).lowercased()
+        guard head.hasPrefix("<svg") else { return false }
+        if hasExternalBody { return true }
+        // Check trailing 128 bytes first (99% of SVGs end with </svg>) before falling back to full scan
+        let tailStart = utf8.index(utf8.endIndex, offsetBy: -128, limitedBy: utf8.startIndex) ?? utf8.startIndex
+        let tail = String(decoding: utf8[tailStart..<utf8.endIndex], as: UTF8.self).lowercased()
+        if tail.contains("</svg>") { return true }
+        return plainText.range(of: "</svg>", options: .caseInsensitive) != nil
     }
 
     /// Decodes inline `data:image/...;base64,...` strings so copied data URIs also preview visually.
     public var decodedDataURIImageData: Data? {
-        guard kind == .text || kind == .code || kind == .link else { return nil }
+        guard hasDataURIImagePrefix else { return nil }
         let trimmed = plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("data:image/"),
-              let range = trimmed.range(of: ";base64,") else {
+        guard let range = trimmed.range(of: ";base64,") else {
             return nil
         }
         let base64 = String(trimmed[range.upperBound...])
@@ -418,18 +588,16 @@ public struct ClipboardItem: Identifiable, Equatable, Hashable, Sendable {
         case .link:
             return parsedURL?.host ?? ContentKind.link.displayName
         case .richText:
-            return "\(ContentKind.richText.displayName) · \(L10n.charCount(plainText.count))"
+            return "\(ContentKind.richText.displayName) · \(L10n.charCount(charCount))"
         case .code:
-            let lines = plainText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-            return lines > 1
-                ? "\(ContentKind.code.displayName) · \(L10n.lineCount(lines))"
-                : "\(ContentKind.code.displayName) · \(L10n.charCount(plainText.count))"
+            return lineCount > 1
+                ? "\(ContentKind.code.displayName) · \(L10n.lineCount(lineCount))"
+                : "\(ContentKind.code.displayName) · \(L10n.charCount(charCount))"
         case .text:
-            let lines = plainText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-            if lines > 1 {
-                return "\(L10n.charCount(plainText.count)) · \(L10n.lineCount(lines))"
+            if lineCount > 1 {
+                return "\(L10n.charCount(charCount)) · \(L10n.lineCount(lineCount))"
             }
-            return L10n.charCount(plainText.count)
+            return L10n.charCount(charCount)
         }
     }
 }
@@ -471,7 +639,11 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         ].contains(ext) {
             return .textCode
         }
-        if ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "iso", "jar", "ipa", "apk", "whl"].contains(ext) {
+        if [
+            "zip", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz", "zst", "tzst",
+            "7z", "rar", "cbr", "dmg", "iso", "jar", "ipa", "apk", "whl", "cbz",
+            "cpio", "cab", "xar", "lha", "lzh", "aar", "yaa"
+        ].contains(ext) {
             return .archive
         }
         if [
@@ -487,15 +659,15 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
 
     public var displayBadge: String {
         switch self {
-        case .image: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen")
-        case .video: L10n.pick(zh: "视频", en: "Video", ja: "動画", ko: "비디오", es: "Video")
-        case .audio: L10n.pick(zh: "音频", en: "Audio", ja: "オーディオ", ko: "오디오", es: "Audio")
+        case .image: L10n.pick(zh: "图片", en: "Image")
+        case .video: L10n.pick(zh: "视频", en: "Video")
+        case .audio: L10n.pick(zh: "音频", en: "Audio")
         case .pdf: "PDF"
-        case .textCode: L10n.pick(zh: "文本文件", en: "Text File", ja: "テキストファイル", ko: "텍스트 파일", es: "Archivo de texto")
-        case .folder: L10n.pick(zh: "文件夹", en: "Folder", ja: "フォルダ", ko: "폴더", es: "Carpeta")
-        case .archive: L10n.pick(zh: "压缩包", en: "Archive", ja: "アーカイブ", ko: "압축 파일", es: "Archivo comprimido")
-        case .document: L10n.pick(zh: "文档", en: "Document", ja: "書類", ko: "문서", es: "Documento")
-        case .generic: L10n.pick(zh: "文件", en: "File", ja: "ファイル", ko: "파일", es: "Archivo")
+        case .textCode: L10n.pick(zh: "文本文件", en: "Text File")
+        case .folder: L10n.pick(zh: "文件夹", en: "Folder")
+        case .archive: L10n.pick(zh: "压缩包", en: "Archive")
+        case .document: L10n.pick(zh: "文档", en: "Document")
+        case .generic: L10n.pick(zh: "文件", en: "File")
         }
     }
 
@@ -505,43 +677,51 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
         switch ext {
         case "doc", "docx", "wps":
-            return L10n.pick(zh: "Word 文档", en: "Word Document", ja: "Word 書類", ko: "Word 문서", es: "Documento Word")
+            return L10n.pick(zh: "Word 文档", en: "Word Document")
         case "xls", "xlsx", "et":
-            return L10n.pick(zh: "Excel 表格", en: "Excel Sheet", ja: "Excel スプレッドシート", ko: "Excel 시트", es: "Hoja de Excel")
+            return L10n.pick(zh: "Excel 表格", en: "Excel Sheet")
         case "ppt", "pptx", "dps":
-            return L10n.pick(zh: "PPT 演示", en: "PowerPoint", ja: "PowerPoint", ko: "PowerPoint", es: "Presentación PPT")
+            return L10n.pick(zh: "PPT 演示", en: "PowerPoint")
         case "pages":
-            return L10n.pick(zh: "Pages 文档", en: "Pages Document", ja: "Pages 書類", ko: "Pages 문서", es: "Documento Pages")
+            return L10n.pick(zh: "Pages 文档", en: "Pages Document")
         case "numbers":
-            return L10n.pick(zh: "Numbers 表格", en: "Numbers Sheet", ja: "Numbers スプレッドシート", ko: "Numbers 시트", es: "Hoja de Numbers")
+            return L10n.pick(zh: "Numbers 表格", en: "Numbers Sheet")
         case "key":
-            return L10n.pick(zh: "Keynote 演示", en: "Keynote", ja: "Keynote", ko: "Keynote", es: "Presentación Keynote")
+            return L10n.pick(zh: "Keynote 演示", en: "Keynote")
         case "pdf":
-            return L10n.pick(zh: "PDF 文档", en: "PDF Document", ja: "PDF 書類", ko: "PDF 문서", es: "Documento PDF")
+            return L10n.pick(zh: "PDF 文档", en: "PDF Document")
         case "rtf", "rtfd":
-            return L10n.pick(zh: "富文本文档", en: "Rich Text", ja: "リッチテキスト", ko: "리치 텍스트", es: "Texto enriquecido")
+            return L10n.pick(zh: "富文本文档", en: "Rich Text")
         case "md", "markdown":
             return "Markdown"
         case "csv":
-            return L10n.pick(zh: "CSV 表格", en: "CSV Table", ja: "CSV 表", ko: "CSV 표", es: "Tabla CSV")
+            return L10n.pick(zh: "CSV 表格", en: "CSV Table")
         case "tsv":
-            return L10n.pick(zh: "TSV 表格", en: "TSV Table", ja: "TSV 表", ko: "TSV 표", es: "Tabla TSV")
+            return L10n.pick(zh: "TSV 表格", en: "TSV Table")
         case "epub":
-            return L10n.pick(zh: "电子书", en: "eBook", ja: "電子書籍", ko: "전자책", es: "Libro electrónico")
+            return L10n.pick(zh: "电子书", en: "eBook")
         case "psd", "ai", "sketch", "fig", "xd":
-            return L10n.pick(zh: "设计稿", en: "Design File", ja: "デザインファイル", ko: "디자인 파일", es: "Archivo de diseño")
+            return L10n.pick(zh: "设计稿", en: "Design File")
         case "usdz", "obj", "stl", "dae":
-            return L10n.pick(zh: "3D 模型", en: "3D Model", ja: "3D モデル", ko: "3D 모델", es: "Modelo 3D")
+            return L10n.pick(zh: "3D 模型", en: "3D Model")
         case "ttf", "otf", "ttc", "woff", "woff2":
-            return L10n.pick(zh: "字体文件", en: "Font File", ja: "フォントファイル", ko: "서체 파일", es: "Archivo de fuente")
+            return L10n.pick(zh: "字体文件", en: "Font File")
+        case "zip", "jar", "ipa", "apk", "whl", "cbz":
+            return L10n.pick(zh: "\(ext.uppercased()) 压缩包", en: "\(ext.uppercased()) Archive")
+        case "tar", "tgz", "tbz2", "tbz", "txz", "tzst", "gz", "bz2", "xz", "zst", "7z", "rar", "cbr", "cpio", "cab", "xar", "lha", "lzh", "aar", "yaa":
+            let lowerName = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+            if lowerName.hasSuffix(".tar.gz") { return L10n.pick(zh: "TAR.GZ 归档", en: "TAR.GZ Archive") }
+            if lowerName.hasSuffix(".tar.bz2") { return L10n.pick(zh: "TAR.BZ2 归档", en: "TAR.BZ2 Archive") }
+            if lowerName.hasSuffix(".tar.xz") { return L10n.pick(zh: "TAR.XZ 归档", en: "TAR.XZ Archive") }
+            if lowerName.hasSuffix(".tar.zst") { return L10n.pick(zh: "TAR.ZST 归档", en: "TAR.ZST Archive") }
+            return L10n.pick(zh: "\(ext.uppercased()) 压缩包", en: "\(ext.uppercased()) Archive")
+        case "dmg", "iso":
+            return L10n.pick(zh: "\(ext.uppercased()) 镜像", en: "\(ext.uppercased()) Image")
         default:
             if resolved == .textCode, let lang = CodeLanguage.from(fileExtension: ext) {
                 return L10n.pick(
                     zh: "\(lang.displayName) 文件",
-                    en: "\(lang.displayName) File",
-                    ja: "\(lang.displayName) ファイル",
-                    ko: "\(lang.displayName) 파일",
-                    es: "Archivo \(lang.displayName)"
+                    en: "\(lang.displayName) File"
                 )
             }
             return resolved.displayBadge
@@ -561,7 +741,7 @@ public enum FilePreviewCategory: String, Sendable, Equatable {
         case "pdf": return ["pdf", "文档"]
         case "mp4", "mov", "m4v", "mkv", "avi", "webm": return ["video", "视频", ext]
         case "mp3", "m4a", "wav", "flac", "aac", "ogg", "aiff": return ["audio", "music", "音频", "音乐", ext]
-        case "zip", "tar", "gz", "tgz", "7z", "rar", "dmg": return ["archive", "zip", "压缩包", ext]
+        case "zip", "tar", "gz", "tgz", "7z", "rar", "cbr", "dmg": return ["archive", "zip", "压缩包", ext]
         case "md", "markdown": return ["markdown", "md", "文档"]
         case "csv", "tsv": return ["csv", "tsv", "表格"]
         default:
@@ -610,26 +790,17 @@ public enum PanelPositionMode: String, Codable, Sendable, CaseIterable, Identifi
         case .atCaretOrCursor:
             L10n.pick(
                 zh: "输入光标处（自动兼容鼠标位置，推荐）",
-                en: "At Text Caret (Fallback to Pointer, Recommended)",
-                ja: "入力カーソル位置（ポインタ自動追従・推奨）",
-                ko: "입력 커서 위치 (마우스 자동 대체, 권장)",
-                es: "En el cursor de texto (o puntero, recomendado)"
+                en: "At Text Caret (Fallback to Pointer, Recommended)"
             )
         case .nearMouseCursor:
             L10n.pick(
                 zh: "始终跟随鼠标光标",
-                en: "Always Follow Mouse Pointer",
-                ja: "常にマウスポインタに従う",
-                ko: "항상 마우스 포인터 따라가기",
-                es: "Seguir siempre al puntero del ratón"
+                en: "Always Follow Mouse Pointer"
             )
         case .screenTopCenter:
             L10n.pick(
                 zh: "屏幕上方居中",
-                en: "Top Center of Screen",
-                ja: "画面上部の中央",
-                ko: "화면 상단 중앙",
-                es: "Centro superior de la pantalla"
+                en: "Top Center of Screen"
             )
         }
     }
@@ -660,26 +831,17 @@ public enum CommandVMode: String, Codable, Sendable, CaseIterable, Identifiable 
         case .longPress:
             L10n.pick(
                 zh: "短按正常粘贴，长按 ⌘V 弹出历史（推荐）",
-                en: "Tap ⌘V to paste, hold ⌘V for history (Recommended)",
-                ja: "短押しで通常ペースト、長押しで履歴を表示（推奨）",
-                ko: "짧게 눌러 붙여넣기, 길게 눌러 기록 열기 (권장)",
-                es: "Toca ⌘V para pegar, mantén ⌘V para historial (Recomendado)"
+                en: "Tap ⌘V to paste, hold ⌘V for history (Recommended)"
             )
         case .alwaysOpen:
             L10n.pick(
                 zh: "每次按 ⌘V 直接弹出历史小窗",
-                en: "Always open history popup on ⌘V",
-                ja: "⌘V を押すたびに履歴ポップアップを表示",
-                ko: "⌘V를 누를 때마다 기록 창 열기",
-                es: "Abrir siempre el historial al pulsar ⌘V"
+                en: "Always open history popup on ⌘V"
             )
         case .disabled:
             L10n.pick(
                 zh: "关闭（仅点击菜单栏图标打开）",
-                en: "Off (Open from menu bar icon only)",
-                ja: "オフ（メニューバーアイコンからのみ開く）",
-                ko: "끔 (메뉴 막대 아이콘으로만 열기)",
-                es: "Desactivado (abrir solo desde la barra de menús)"
+                en: "Off (Open from menu bar icon only)"
             )
         }
     }
@@ -702,6 +864,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var enableNotchIsland: Bool
     public var enableMediaContentIndexing: Bool
     public var maskSensitiveTokens: Bool
+    public var hideFromScreenSharing: Bool
     public var autoCheckForUpdates: Bool
 
     public init(
@@ -720,6 +883,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         enableNotchIsland: Bool = true,
         enableMediaContentIndexing: Bool = true,
         maskSensitiveTokens: Bool = true,
+        hideFromScreenSharing: Bool = false,
         autoCheckForUpdates: Bool = true
     ) {
         self.language = language
@@ -737,6 +901,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.enableNotchIsland = enableNotchIsland
         self.enableMediaContentIndexing = enableMediaContentIndexing
         self.maskSensitiveTokens = maskSensitiveTokens
+        self.hideFromScreenSharing = hideFromScreenSharing
         self.autoCheckForUpdates = autoCheckForUpdates
     }
 
@@ -758,6 +923,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.enableNotchIsland = try c.decodeIfPresent(Bool.self, forKey: .enableNotchIsland) ?? true
         self.enableMediaContentIndexing = try c.decodeIfPresent(Bool.self, forKey: .enableMediaContentIndexing) ?? true
         self.maskSensitiveTokens = try c.decodeIfPresent(Bool.self, forKey: .maskSensitiveTokens) ?? true
+        self.hideFromScreenSharing = try c.decodeIfPresent(Bool.self, forKey: .hideFromScreenSharing) ?? false
         self.autoCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckForUpdates) ?? true
     }
 }

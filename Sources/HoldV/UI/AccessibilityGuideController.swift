@@ -181,6 +181,23 @@ final class AccessibilityGuideModel {
     var pillDockSide: PillDockSide = .below
     var showSlowGrantRescueLink: Bool = false
     var isRescueTipExpanded: Bool = false
+
+    // Hands-on interactive practice progress (Pages 0, 1)
+    var didPracticeHoldV: Bool = false
+    var didPracticeDragDrop: Bool = false
+
+    func isPracticeCompleted(forPage page: Int) -> Bool {
+        switch page {
+        case 0: return didPracticeHoldV
+        case 1: return didPracticeDragDrop
+        default: return false
+        }
+    }
+
+    func resetPracticeProgress() {
+        didPracticeHoldV = false
+        didPracticeDragDrop = false
+    }
 }
 
 /// Minimalist, visual-first Onboarding & Accessibility Authorization controller.
@@ -189,12 +206,13 @@ final class AccessibilityGuideModel {
 ///   into macOS System Settings (`AXIsProcessTrustedWithOptions`), pairs with a live-tracking non-overlapping
 ///   floating drag helper pill with directional pointers and Touch ID reassurance, and reveals stale-TCC rescue
 ///   only progressively after 12s so first-time users see zero technical clutter.
-/// - Stage 2 (`.quickGuide`): Ultra-smooth 3-card interactive visual walkthrough (zero walls of text).
+/// - Stage 2 (`.quickGuide`): 3-card interactive onboarding — 2 hands-on trials for core gestures
+///   (real ⌘V hold, 1:1 drag-to-paste from Notch) + 1 concise shortcuts overview card.
 final class AccessibilityGuideController: NSObject, NSWindowDelegate {
-    private static let mainWindowSize = NSSize(width: 444, height: 456)
+    private static let mainWindowSize = NSSize(width: 456, height: 478)
     private static let dragPillCompactSize = NSSize(width: 356, height: 106)
     private static let dragPillExpandedSize = NSSize(width: 356, height: 152)
-    private static let pillHalo: CGFloat = 16
+    private static let pillHalo: CGFloat = 34
 
     private var mainWindow: NSWindow?
     private var dragPillPanel: NSPanel?
@@ -252,10 +270,11 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         model.stage = .accessibilityRequired
         dismissDragPill(immediately: true)
         showMainWindow()
+        mainWindow?.isMovableByWindowBackground = true
         startWatchingPermission()
     }
 
-    /// Opens the 3-card minimalist quick-start guide (on first launch after authorization, or revisit).
+    /// Opens the 3-card hands-on quick-start guide (on first launch after authorization, or revisit).
     func presentQuickGuide(
         preferencesStore: PreferencesStore,
         isRevisit: Bool,
@@ -274,7 +293,9 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         model.isDragging = false
         model.isRevisitMode = isRevisit
         model.launchAtLogin = preferencesStore.isLaunchAtLoginEnabled
+        model.resetPracticeProgress()
         showMainWindow()
+        mainWindow?.isMovableByWindowBackground = false
     }
 
     func refreshLanguage() {
@@ -284,7 +305,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
     func dismissAll() {
         stopWatchingPermission()
         dismissDragPill(immediately: true)
-        mainWindow?.orderOut(nil)
+        releaseMainWindow()
     }
 
     // MARK: - NSWindowDelegate
@@ -296,6 +317,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         } else if dragPillPanel?.isVisible != true {
             stopWatchingPermission()
         }
+        releaseMainWindow()
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -329,7 +351,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
             AccessibilityService.openSystemSettings()
         }
 
-        mainWindow?.orderOut(nil)
+        releaseMainWindow()
         showDockedDragPill()
         startWatchingPermission()
     }
@@ -374,6 +396,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         guard !AccessibilityService.isTrusted else { return }
         model.stage = .accessibilityRequired
         showMainWindow()
+        mainWindow?.isMovableByWindowBackground = true
     }
 
     private func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -385,11 +408,28 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
     private func completeQuickGuide(closeWindow: Bool = true) {
         preferencesStore?.hasCompletedOnboarding = true
         if closeWindow {
-            mainWindow?.orderOut(nil)
+            releaseMainWindow()
         }
         let callback = onCompleteOnboarding
         onCompleteOnboarding = nil
         callback?()
+    }
+
+    private func releaseMainWindow() {
+        guard let window = mainWindow else { return }
+        window.delegate = nil
+        window.orderOut(nil)
+        window.contentViewController = nil
+        mainWindow = nil
+    }
+
+    private func releaseDragPillPanel() {
+        guard let pill = dragPillPanel else { return }
+        pill.delegate = nil
+        (pill.contentView as? MistyGlassContainerView)?.resetMotionState()
+        pill.orderOut(nil)
+        pill.contentView = nil
+        dragPillPanel = nil
     }
 
     // MARK: - Centered Main Window
@@ -408,6 +448,9 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
 
         let rootView = OnboardingWindowRootView(
             model: model,
+            windowProvider: { [weak self] in
+                self?.mainWindow
+            },
             onOpenSystemSettings: { [weak self] in
                 self?.openSystemSettingsAndDockDragPill()
             },
@@ -489,29 +532,27 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
         pillDismissWorkItem?.cancel()
         pillDismissWorkItem = nil
 
-        guard let pill = dragPillPanel, pill.isVisible else { return }
+        guard let pill = dragPillPanel, pill.isVisible else {
+            releaseDragPillPanel()
+            return
+        }
         if immediately {
-            (pill.contentView as? MistyGlassContainerView)?.resetMotionState()
-            pill.orderOut(nil)
+            releaseDragPillPanel()
             return
         }
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let misty = pill.contentView as? MistyGlassContainerView {
-            misty.animateExit(toTop: false, reduceMotion: reduceMotion) { [weak pill, weak misty] in
-                pill?.orderOut(nil)
-                misty?.resetMotionState()
+            misty.animateExit(toTop: false, reduceMotion: reduceMotion) { [weak self] in
+                self?.releaseDragPillPanel()
             }
-            let failsafe = DispatchWorkItem { [weak pill, weak misty] in
-                if pill?.isVisible == true {
-                    pill?.orderOut(nil)
-                    misty?.resetMotionState()
-                }
+            let failsafe = DispatchWorkItem { [weak self] in
+                self?.releaseDragPillPanel()
             }
             pillDismissWorkItem = failsafe
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: failsafe)
         } else {
-            pill.orderOut(nil)
+            releaseDragPillPanel()
         }
     }
 
@@ -780,6 +821,7 @@ final class AccessibilityGuideController: NSObject, NSWindowDelegate {
 
 private struct OnboardingWindowRootView: View {
     @Bindable var model: AccessibilityGuideModel
+    let windowProvider: () -> NSWindow?
     let onOpenSystemSettings: () -> Void
     let onRevealInFinder: () -> Void
     let onDragEnded: () -> Void
@@ -796,13 +838,14 @@ private struct OnboardingWindowRootView: View {
             OnboardingVibrancyBackdrop()
                 .ignoresSafeArea()
 
+            let glowTint: Color = (colorScheme == .dark ? Color.white : Color.black)
+            let glowOpacity: Double = (colorScheme == .dark ? 0.055 : 0.028)
+
             RadialGradient(
-                colors: colorScheme == .dark
-                    ? [Color.accentColor.opacity(0.09), Color.clear]
-                    : [Color.accentColor.opacity(0.06), Color.clear],
+                colors: [glowTint.opacity(glowOpacity), Color.clear],
                 center: .top,
                 startRadius: 8,
-                endRadius: 260
+                endRadius: 270
             )
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -822,7 +865,8 @@ private struct OnboardingWindowRootView: View {
                 value: model.stage
             )
         }
-        .frame(width: 444, height: 456)
+        .frame(width: 456, height: 478)
+        .tint(HoldVTheme.accent(for: colorScheme))
     }
 
     // MARK: - Stage 1: Dead-Simple 1-Button Accessibility Setup
@@ -842,10 +886,7 @@ private struct OnboardingWindowRootView: View {
 
             Text(L10n.pick(
                 zh: "只需一步，开启粘贴权限",
-                en: "One Quick Step to Start",
-                ja: "あと一歩で準備完了",
-                ko: "딱 한 번만 허용하면 시작",
-                es: "Un solo paso para empezar"
+                en: "One Quick Step to Start"
             ))
             .font(.system(size: 20, weight: .bold))
             .multilineTextAlignment(.center)
@@ -853,11 +894,8 @@ private struct OnboardingWindowRootView: View {
             Spacer().frame(height: 6)
 
             Text(L10n.pick(
-                zh: "让 HoldV 响应长按 ⌘V 并自动粘贴 · 100% 本地不联网",
-                en: "Lets HoldV detect Hold ⌘V & auto-paste · 100% offline",
-                ja: "⌘V 長押しと自動ペーストに必要 · 完全オフライン",
-                ko: "⌘V 길게 누르기와 자동 붙여넣기에 필요 · 100% 오프라인",
-                es: "Permite detectar ⌘V prolongado y pegar · 100% sin conexión"
+                zh: "让长按 ⌘V 唤出历史与自动粘贴即刻生效",
+                en: "Enables Hold ⌘V history and seamless auto-paste"
             ))
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
@@ -877,24 +915,20 @@ private struct OnboardingWindowRootView: View {
                         if model.didOpenSystemSettings && !model.isGranted {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(.white)
+                                .tint(colorScheme == .dark ? Color.black.opacity(0.75) : Color.white)
                         }
                         Text(
                             model.didOpenSystemSettings
-                                ? L10n.pick(zh: "再次打开系统设置", en: "Reopen System Settings", ja: "システム設定をもう一度開く", ko: "시스템 설정 다시 열기", es: "Reabrir Ajustes")
-                                : L10n.pick(zh: "打开系统设置", en: "Open System Settings", ja: "システム設定を開く", ko: "시스템 설정 열기", es: "Abrir Ajustes del Sistema")
+                                ? L10n.pick(zh: "再次打开系统设置", en: "Reopen System Settings")
+                                : L10n.pick(zh: "打开系统设置", en: "Open System Settings")
                         )
-                        .font(.system(size: 13.5, weight: .semibold))
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(OnboardingMonochromeButtonStyle(fullWidth: true, verticalPadding: 10, cornerRadius: 10))
                 .keyboardShortcut(.defaultAction)
 
                 HStack(spacing: 14) {
-                    Button(L10n.pick(zh: "退出", en: "Quit", ja: "終了", ko: "종료", es: "Salir")) {
+                    Button(L10n.pick(zh: "退出", en: "Quit")) {
                         onQuit()
                     }
                     .buttonStyle(.plain)
@@ -906,7 +940,7 @@ private struct OnboardingWindowRootView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary.opacity(0.4))
 
-                        Button(L10n.pick(zh: "访达定位应用", en: "Show App in Finder", ja: "Finder で表示", ko: "Finder에서 앱 보기", es: "Mostrar en Finder")) {
+                        Button(L10n.pick(zh: "访达定位应用", en: "Show App in Finder")) {
                             onRevealInFinder()
                         }
                         .buttonStyle(.plain)
@@ -921,11 +955,28 @@ private struct OnboardingWindowRootView: View {
         }
     }
 
-    // MARK: - Stage 2: 3 Ultra-Smooth Visual Cards (Zero Bloat, 5-Second Mastery!)
+    // MARK: - Stage 2: 2 Hands-On Practice Steps + Shortcuts Overview
+
+    private static let totalGuidePages = 3
+    private static let finalPageIndex = 2
+
+    private func navigateToPage(_ target: Int, springAnim: Animation) {
+        let clamped = min(max(target, 0), Self.totalGuidePages - 1)
+        guard clamped != model.guidePage else { return }
+        model.goingForward = clamped > model.guidePage
+        withAnimation(springAnim) {
+            model.guidePage = clamped
+        }
+    }
 
     private var quickGuideStage: some View {
-        let totalPages = 3
+        let totalPages = Self.totalGuidePages
+        let lastPage = Self.finalPageIndex
         let page = min(max(model.guidePage, 0), totalPages - 1)
+        let isFinalPage = (page == lastPage)
+        let currentPagePracticed = model.isPracticeCompleted(forPage: page)
+        let isDark = (colorScheme == .dark)
+        let activeMonochromeDot = isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.82)
         let springAnim: Animation = reduceMotion
             ? .easeOut(duration: 0.16)
             : .spring(duration: 0.44, bounce: 0.08)
@@ -942,53 +993,61 @@ private struct OnboardingWindowRootView: View {
             )
 
         return VStack(spacing: 0) {
-            Spacer().frame(height: 28)
+            Spacer().frame(height: 24)
 
-            // Minimal Apple-style animated progress dots (clickable to jump smoothly)
+            // Refined monochrome / emerald progress capsules
             HStack(spacing: 6) {
                 ForEach(0..<totalPages, id: \.self) { idx in
                     let active = (idx == page)
-                    Button {
-                        guard idx != page else { return }
-                        model.goingForward = idx > page
-                        withAnimation(springAnim) {
-                            model.guidePage = idx
+                    let done = model.isPracticeCompleted(forPage: idx)
+                    let dotColor: Color = {
+                        if active {
+                            return done ? HoldVTheme.emerald : activeMonochromeDot
                         }
+                        if done {
+                            return HoldVTheme.emerald.opacity(0.68)
+                        }
+                        return Color.primary.opacity(isDark ? 0.20 : 0.14)
+                    }()
+
+                    Button {
+                        navigateToPage(idx, springAnim: springAnim)
                     } label: {
                         Capsule()
-                            .fill(
-                                active
-                                    ? Color.accentColor
-                                    : Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.14)
-                            )
-                            .frame(width: active ? 22 : 6.5, height: 6.5)
+                            .fill(dotColor)
+                            .frame(width: active ? 24 : (done ? 8 : 6.5), height: 6.5)
                             .contentShape(Rectangle().inset(by: -6))
                     }
                     .buttonStyle(.plain)
                 }
             }
             .animation(springAnim, value: page)
+            .animation(.spring(duration: 0.30, bounce: 0.2), value: model.didPracticeHoldV)
+            .animation(.spring(duration: 0.30, bounce: 0.2), value: model.didPracticeDragDrop)
 
-            // Animated visual hero + 1-line title + 1-line subtitle
+            // Interactive visual hero + 1-line title + 1-line subtitle
             ZStack {
                 Group {
                     switch page {
                     case 0:
                         onboardingCard(
-                            hero: OnboardingHoldVHero(),
+                            hero: OnboardingHoldVHero(
+                                isActive: page == 0,
+                                isCompleted: model.didPracticeHoldV,
+                                windowProvider: windowProvider,
+                                onComplete: {
+                                    withAnimation(.spring(duration: 0.34, bounce: 0.22)) {
+                                        model.didPracticeHoldV = true
+                                    }
+                                }
+                            ),
                             title: L10n.pick(
-                                zh: "长按 ⌘V，历史就出来",
-                                en: "Hold ⌘V for History",
-                                ja: "⌘V 長押しで履歴を表示",
-                                ko: "⌘V 길게 눌러 기록 열기",
-                                es: "Mantén ⌘V para el historial"
+                                zh: "长按 ⌘V，历史随手即现",
+                                en: "Hold ⌘V for Instant History"
                             ),
                             subtitle: L10n.pick(
-                                zh: "短按照常粘贴 · 长按 0.2 秒在光标旁浮出历史",
-                                en: "Tap to paste as usual · Hold 0.2s right at your cursor",
-                                ja: "短押しは通常貼付 · 0.2秒長押しでカーソル横に表示",
-                                ko: "짧게 누르면 일반 붙여넣기 · 0.2초 길게 누르면 바로 열림",
-                                es: "Toque para pegar normal · Mantén 0.2s junto al cursor"
+                                zh: "短按照常粘贴，长按片刻就在光标旁展开剪贴板",
+                                en: "Tap to paste as usual, or hold briefly to summon your history"
                             )
                         )
                         .id("page-0")
@@ -996,20 +1055,21 @@ private struct OnboardingWindowRootView: View {
 
                     case 1:
                         onboardingCard(
-                            hero: OnboardingNotchDragHero(),
+                            hero: OnboardingNotchDragHero(
+                                isCompleted: model.didPracticeDragDrop,
+                                onComplete: {
+                                    withAnimation(.spring(duration: 0.34, bounce: 0.22)) {
+                                        model.didPracticeDragDrop = true
+                                    }
+                                }
+                            ),
                             title: L10n.pick(
-                                zh: "点选、拖出，或划向刘海",
-                                en: "Click, Drag, or Hover Notch",
-                                ja: "クリック・ドラッグ・ノッチから",
-                                ko: "클릭, 드래그, 또는 노치로",
-                                es: "Clic, arrastra o pasa por el notch"
+                                zh: "卡片一拖即贴，顶部随时暂存",
+                                en: "Drag to Paste · Stash in the Notch"
                             ),
                             subtitle: L10n.pick(
-                                zh: "点击或拖到任意窗口即粘贴，划到顶部刘海随时存取",
-                                en: "Click or drag into any app, or hover the top notch anytime",
-                                ja: "クリックやドラッグで即貼付、上部ノッチからも自在に操作",
-                                ko: "클릭·드래그로 바로 붙여넣고, 상단 노치에서도 꺼내 쓰세요",
-                                es: "Haz clic o arrastra a cualquier app, o abre desde el notch"
+                                zh: "把卡片拖进下方框试试，平时滑到屏幕顶部即可随时存取",
+                                en: "Drag any card below to try — hover the top notch anytime to stash or grab"
                             )
                         )
                         .id("page-1")
@@ -1017,20 +1077,14 @@ private struct OnboardingWindowRootView: View {
 
                     default:
                         onboardingCard(
-                            hero: OnboardingMagicPreviewHero(),
+                            hero: OnboardingShortcutsCheatsheetHero(),
                             title: L10n.pick(
-                                zh: "悬停预览，顺手处理",
-                                en: "Hover for Instant Magic",
-                                ja: "ホバーしてそのまま加工",
-                                ko: "미리보기에서 바로 편집",
-                                es: "Vista previa con magia al instante"
+                                zh: "更多顺手小技能，用着自然就会",
+                                en: "More Little Superpowers"
                             ),
                             subtitle: L10n.pick(
-                                zh: "一键抠图、隐私打码、离线翻译，全程本地零联网",
-                                en: "Cutout stickers, privacy blur & offline translate — 100% local",
-                                ja: "切り抜き・プライバシー保護・オフライン翻訳も完全ローカル",
-                                ko: "누끼 스티커·자동 모자이크·오프라인 번역 모두 100% 로컬",
-                                es: "Recorte, censura inteligente y traducción — 100% sin conexión"
+                                zh: "随时可从菜单栏重新打开此引导",
+                                en: "Reopen this guide anytime from the menu bar"
                             )
                         )
                         .id("page-2")
@@ -1041,19 +1095,17 @@ private struct OnboardingWindowRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
 
-            // Hidden keyboard navigation (← / → switch pages, Esc closes)
+            // Hidden keyboard navigation
             HStack(spacing: 0) {
                 Button("") {
                     guard page > 0 else { return }
-                    model.goingForward = false
-                    withAnimation(springAnim) { model.guidePage = page - 1 }
+                    navigateToPage(page - 1, springAnim: springAnim)
                 }
                 .keyboardShortcut(.leftArrow, modifiers: [])
 
                 Button("") {
                     guard page < totalPages - 1 else { return }
-                    model.goingForward = true
-                    withAnimation(springAnim) { model.guidePage = page + 1 }
+                    navigateToPage(page + 1, springAnim: springAnim)
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [])
 
@@ -1067,29 +1119,26 @@ private struct OnboardingWindowRootView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
 
-            // Clean uncluttered footer
+            // Refined monochrome & frosted-glass footer
             HStack(spacing: 10) {
                 if page == 0 {
-                    Button(L10n.pick(zh: "跳过", en: "Skip", ja: "スキップ", ko: "건너뛰기", es: "Omitir")) {
+                    Button(L10n.pick(zh: "跳过", en: "Skip")) {
                         onFinishQuickGuide()
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                } else if page == totalPages - 1 {
-                    Toggle(isOn: Binding(
-                        get: { model.launchAtLogin },
-                        set: { onToggleLaunchAtLogin($0) }
-                    )) {
-                        Text(L10n.pick(zh: "开机自启", en: "Launch at login", ja: "ログイン時に起動", ko: "로그인 시 실행", es: "Abrir al iniciar"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    .toggleStyle(.checkbox)
+                } else if isFinalPage {
+                    OnboardingCheckboxToggle(
+                        title: L10n.pick(zh: "开机自启", en: "Launch at login"),
+                        isOn: Binding(
+                            get: { model.launchAtLogin },
+                            set: { onToggleLaunchAtLogin($0) }
+                        )
+                    )
                 } else {
-                    Button(L10n.pick(zh: "上一步", en: "Back", ja: "戻る", ko: "이전", es: "Atrás")) {
-                        model.goingForward = false
-                        withAnimation(springAnim) { model.guidePage = max(0, page - 1) }
+                    Button(L10n.pick(zh: "上一步", en: "Back")) {
+                        navigateToPage(page - 1, springAnim: springAnim)
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12.5, weight: .medium))
@@ -1098,74 +1147,75 @@ private struct OnboardingWindowRootView: View {
 
                 Spacer()
 
-                if page == totalPages - 1 {
-                    Button(L10n.pick(zh: "上一步", en: "Back", ja: "戻る", ko: "이전", es: "Atrás")) {
-                        model.goingForward = false
-                        withAnimation(springAnim) { model.guidePage = page - 1 }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-
+                if isFinalPage {
                     Button(action: onFinishQuickGuide) {
                         Text(
                             model.isRevisitMode
-                                ? L10n.pick(zh: "知道了", en: "Got It", ja: "完了", ko: "확인", es: "Listo")
-                                : L10n.pick(zh: "开始使用", en: "Get Started", ja: "使い始める", ko: "시작하기", es: "Empezar")
+                                ? L10n.pick(zh: "知道了", en: "Got It")
+                                : L10n.pick(zh: "开始使用", en: "Get Started")
                         )
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 6)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
+                    .buttonStyle(OnboardingMonochromeButtonStyle(verticalPadding: 7.5, cornerRadius: 9))
                     .keyboardShortcut(.defaultAction)
-                } else {
+                } else if currentPagePracticed {
                     Button {
-                        model.goingForward = true
-                        withAnimation(springAnim) { model.guidePage = min(totalPages - 1, page + 1) }
+                        navigateToPage(page + 1, springAnim: springAnim)
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(L10n.pick(zh: "继续", en: "Continue", ja: "次へ", ko: "계속", es: "Continuar"))
+                        HStack(spacing: 4.5) {
+                            Text(L10n.pick(zh: "下一步", en: "Next"))
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 4)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
+                    .buttonStyle(OnboardingMonochromeButtonStyle(variant: .emerald, verticalPadding: 7.5, cornerRadius: 9))
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button {
+                        navigateToPage(page + 1, springAnim: springAnim)
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Text(L10n.pick(zh: "先跳过", en: "Skip Step"))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    .buttonStyle(HoldVSecondaryButtonStyle(verticalPadding: 7, cornerRadius: 9))
                     .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(.horizontal, 28)
-            .padding(.bottom, 24)
+            .padding(.bottom, 22)
         }
     }
 
     private func onboardingCard<Hero: View>(hero: Hero, title: String, subtitle: String) -> some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 12)
+            Spacer(minLength: 10)
 
             hero
-                .frame(width: 344, height: 214)
+                .frame(width: 364, height: 226)
 
-            Spacer().frame(height: 18)
+            Spacer().frame(height: 16)
 
             Text(title)
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 19.5, weight: .bold))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 22)
 
-            Spacer().frame(height: 7)
+            Spacer().frame(height: 6)
 
             Text(subtitle)
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
-                .padding(.horizontal, 30)
+                .padding(.horizontal, 28)
 
-            Spacer(minLength: 14)
+            Spacer(minLength: 12)
         }
     }
 }
@@ -1230,8 +1280,8 @@ private struct OnboardingAccessibilitySwitchDemo: View {
                 }
                 Text(
                     isGranted
-                        ? L10n.pick(zh: "已开启，马上进入引导…", en: "Enabled! Almost ready…", ja: "オンになりました…", ko: "활성화됨! 바로 시작합니다…", es: "¡Activado! Un momento…")
-                        : L10n.pick(zh: "打开 HoldV 开关，按提示用指纹或密码确认即可", en: "Flip HoldV on, then confirm with Touch ID or password", ja: "HoldV をオンにし、Touch ID またはパスワードで承認", ko: "HoldV 스위치를 켜고 지문이나 암호로 확인하세요", es: "Activa HoldV y confirma con Touch ID o contraseña")
+                        ? L10n.pick(zh: "已开启，马上进入引导…", en: "Enabled! Almost ready…")
+                        : L10n.pick(zh: "打开 HoldV 开关，按提示用指纹或密码确认即可", en: "Flip HoldV on, then confirm with Touch ID or password")
                 )
                 .font(.system(size: 11.5))
                 .foregroundStyle(isGranted ? Color.green : Color.secondary.opacity(0.88))
@@ -1254,28 +1304,94 @@ private struct OnboardingAccessibilitySwitchDemo: View {
     }
 }
 
-/// Page 1 Hero: Animated & interactive tactile `[ ⌘ ] [ V ]` hold-to-summon floating clipboard card.
-/// Users can simply watch OR press & hold `[ ⌘ ][ V ]` right inside the card to feel the muscle memory!
-private struct OnboardingHoldVHero: View {
+/// Compact top-right status pill showing whether a core onboarding step is ready to try or mastered.
+private struct OnboardingPracticeBadge: View {
+    let stepIndex: Int
+    let totalSteps: Int
+    let isCompleted: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var demoKeysPressed = false
-    @State private var demoCardVisible = false
-    @State private var activeRow = 0
-    @State private var userHoldingKeys = false
-    @State private var userTriggeredSuccess = false
-    @State private var holdTask: Task<Void, Never>?
-
-    private var shownPressed: Bool {
-        userHoldingKeys || (!userTriggeredSuccess && demoKeysPressed)
-    }
-
-    private var shownCardVisible: Bool {
-        userTriggeredSuccess || demoCardVisible
-    }
+    @State private var pulse = false
 
     var body: some View {
         let isDark = (colorScheme == .dark)
+        HStack(spacing: 4.5) {
+            if isCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(HoldVTheme.emerald)
+            } else {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .scaleEffect(pulse ? 1.28 : 0.85)
+                    .opacity(pulse ? 1.0 : 0.55)
+            }
+
+            Text(
+                isCompleted
+                    ? L10n.pick(zh: "已掌握", en: "Done")
+                    : L10n.pick(
+                        zh: "动手试试 \(stepIndex)/\(totalSteps)",
+                        en: "Try \(stepIndex)/\(totalSteps)"
+                    )
+            )
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(isCompleted ? HoldVTheme.emerald : Color.accentColor)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            (isCompleted ? HoldVTheme.emerald : Color.accentColor).opacity(isDark ? 0.17 : 0.11),
+            in: Capsule()
+        )
+        .overlay {
+            Capsule()
+                .strokeBorder(
+                    (isCompleted ? HoldVTheme.emerald : Color.accentColor).opacity(isDark ? 0.28 : 0.20),
+                    lineWidth: 0.6
+                )
+        }
+        .animation(.spring(duration: 0.30, bounce: 0.22), value: isCompleted)
+        .onAppear {
+            guard !reduceMotion, !isCompleted else { return }
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+/// Step 1/3 Hands-On Practice: Press & hold real physical `⌘V` (0.22s) — or the on-screen keycaps —
+/// to feel the exact tap-vs-hold threshold and summon the miniature frosted HoldV popup, then pick with `↑ ↓`.
+private struct OnboardingHoldVHero: View {
+    let isActive: Bool
+    let isCompleted: Bool
+    let windowProvider: () -> NSWindow?
+    let onComplete: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var isCommandDown = false
+    @State private var isHoldingCombo = false
+    @State private var holdProgress: CGFloat = 0
+    @State private var popupVisible = false
+    @State private var hasUnlocked = false
+    @State private var activeRow = 0
+    @State private var currentHoldSucceeded = false
+    @State private var shortTapHintVisible = false
+    @State private var retriggerBounce = false
+    @State private var hintPulse = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var shortTapResetTask: Task<Void, Never>?
+    @State private var localEventMonitor: Any?
+
+    private static let holdThresholdMs = 220
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        let showPopup = popupVisible || hasUnlocked || isCompleted
 
         ZStack(alignment: .topTrailing) {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1283,167 +1399,377 @@ private struct OnboardingHoldVHero: View {
                 .overlay {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(
-                            userTriggeredSuccess ? Color.green.opacity(0.35) : Color.primary.opacity(isDark ? 0.09 : 0.06),
-                            lineWidth: 0.85
+                            showPopup
+                                ? HoldVTheme.emerald.opacity(isDark ? 0.38 : 0.34)
+                                : Color.primary.opacity(isDark ? 0.09 : 0.06),
+                            lineWidth: 0.9
                         )
                 }
 
-            VStack(spacing: 14) {
-                // Miniature frosted-glass HoldV popup springing right above ⌘V!
-                VStack(spacing: 5) {
-                    miniClipRow(
-                        highlighted: activeRow == 0,
-                        icon: AnyView(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(LinearGradient(colors: [.blue, .purple.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(width: 22, height: 16)
-                        ),
-                        title: L10n.pick(zh: "屏幕截图 1440×900", en: "Screenshot 1440×900", ja: "スクリーンショット", ko: "스크린샷 1440×900", es: "Captura 1440×900")
-                    )
-                    miniClipRow(
-                        highlighted: activeRow == 1,
-                        icon: AnyView(
-                            Circle()
-                                .fill(Color(red: 1.0, green: 0.42, blue: 0.30))
-                                .frame(width: 14, height: 14)
-                                .frame(width: 22, height: 16)
-                        ),
-                        title: "#FF6B4A"
-                    )
-                    miniClipRow(
-                        highlighted: activeRow == 2,
-                        icon: AnyView(
-                            Image(systemName: "doc.text.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, height: 16)
-                        ),
-                        title: "https://holdv.app"
-                    )
-                }
-                .padding(8)
-                .frame(width: 214)
-                .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(isDark ? Color(white: 0.16).opacity(0.95) : Color.white.opacity(0.96))
-                        .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.11), radius: 14, y: 6)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(isDark ? 0.14 : 0.08), lineWidth: 0.7)
+            VStack(spacing: 12) {
+                // Top area: silhouette awaiting real ⌘V hold -> springs into real frosted HoldV popup!
+                ZStack {
+                    if !showPopup {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                style: StrokeStyle(lineWidth: 1.1, dash: [4.5, 3.5])
+                            )
+                            .foregroundStyle(
+                                isHoldingCombo
+                                    ? Color.accentColor.opacity(0.58)
+                                    : Color.primary.opacity(isDark ? 0.14 : 0.12)
+                            )
+                            .frame(width: 222, height: 86)
+                            .background(
+                                (isHoldingCombo ? Color.accentColor.opacity(0.06) : Color.clear),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                            .overlay {
+                                VStack(spacing: 4) {
+                                    Image(systemName: isHoldingCombo ? "sparkle" : "keyboard")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(isHoldingCombo ? Color.accentColor : Color.secondary.opacity(0.65))
+                                    Text(
+                                        isHoldingCombo
+                                            ? L10n.pick(zh: "保持按住…", en: "Keep holding…")
+                                            : L10n.pick(zh: "按住键盘 ⌘ + V 唤出这里", en: "Hold ⌘ + V on your keyboard")
+                                    )
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(isHoldingCombo ? Color.accentColor : Color.secondary.opacity(0.75))
+                                }
+                            }
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    } else {
+                        VStack(spacing: 4.5) {
+                            miniClipRow(
+                                index: 0,
+                                highlighted: activeRow == 0,
+                                icon: AnyView(
+                                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                        .fill(LinearGradient(colors: [.blue, .purple.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                        .frame(width: 22, height: 15)
+                                ),
+                                title: L10n.pick(zh: "屏幕截图 1440×900", en: "Screenshot 1440×900")
+                            )
+                            miniClipRow(
+                                index: 1,
+                                highlighted: activeRow == 1,
+                                icon: AnyView(
+                                    Circle()
+                                        .fill(Color(red: 1.0, green: 0.42, blue: 0.30))
+                                        .frame(width: 13, height: 13)
+                                        .frame(width: 22, height: 15)
+                                ),
+                                title: "#FF6B4A"
+                            )
+                            miniClipRow(
+                                index: 2,
+                                highlighted: activeRow == 2,
+                                icon: AnyView(
+                                    Image(systemName: "doc.text.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(activeRow == 2 ? Color.white.opacity(0.9) : Color.secondary)
+                                        .frame(width: 22, height: 15)
+                                ),
+                                title: "https://holdv.app"
+                            )
                         }
+                        .padding(7)
+                        .frame(width: 222)
+                        .background {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isDark ? Color(white: 0.16).opacity(0.96) : Color.white.opacity(0.97))
+                                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.11), radius: 14, y: 6)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(HoldVTheme.emerald.opacity(isDark ? 0.30 : 0.22), lineWidth: 0.8)
+                                }
+                        }
+                        .scaleEffect(retriggerBounce ? 1.04 : 1.0)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.86, anchor: .bottom)).combined(with: .offset(y: 12)),
+                            removal: .opacity
+                        ))
+                    }
                 }
-                .opacity(shownCardVisible ? 1 : 0)
-                .scaleEffect(shownCardVisible ? 1.0 : 0.86, anchor: .bottom)
-                .offset(y: shownCardVisible ? 0 : 14)
-                .animation(.spring(duration: 0.42, bounce: 0.22), value: shownCardVisible)
-                .animation(.easeOut(duration: 0.18), value: activeRow)
+                .frame(height: 92)
+                .animation(.spring(duration: 0.38, bounce: 0.22), value: showPopup)
+                .animation(.easeOut(duration: 0.14), value: activeRow)
+                .animation(.spring(duration: 0.22, bounce: 0.28), value: retriggerBounce)
 
-                // Interactive tactile macOS [ ⌘ ] + [ V ] keycaps (press & hold to try!)
-                VStack(spacing: 4) {
+                // Tactile [ ⌘ ] + [ V ] keycaps + linear 0.22s hold gauge
+                VStack(spacing: 6) {
                     HStack(spacing: 8) {
-                        tactileKeycap("⌘", pressed: shownPressed, isDark: isDark)
-                        tactileKeycap("V", pressed: shownPressed, isDark: isDark)
+                        tactileKeycap(
+                            "⌘",
+                            pressed: isHoldingCombo || isCommandDown,
+                            subtlePulse: !showPopup && !isHoldingCombo && hintPulse,
+                            isDark: isDark
+                        )
+                        tactileKeycap(
+                            "V",
+                            pressed: isHoldingCombo,
+                            subtlePulse: !showPopup && !isHoldingCombo && hintPulse,
+                            isDark: isDark
+                        )
                     }
                     .contentShape(Rectangle().inset(by: -6))
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { _ in
-                                guard !userHoldingKeys else { return }
-                                userHoldingKeys = true
-                                holdTask?.cancel()
-                                holdTask = Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(200))
-                                    guard !Task.isCancelled, userHoldingKeys else { return }
-                                    Haptics.commit(enabled: true)
-                                    withAnimation(.spring(duration: 0.36, bounce: 0.20)) {
-                                        userTriggeredSuccess = true
-                                        activeRow = 0
-                                    }
-                                }
+                                beginHoldAttempt()
                             }
                             .onEnded { _ in
-                                holdTask?.cancel()
-                                holdTask = nil
-                                userHoldingKeys = false
+                                endHoldAttempt()
                             }
                     )
 
-                    Text(
-                        userTriggeredSuccess
-                            ? L10n.pick(zh: "✓ 就是这样！", en: "✓ Just like that!", ja: "✓ その調子です！", ko: "✓ 바로 그거예요!", es: "✓ ¡Así de fácil!")
-                            : L10n.pick(zh: "也可以按住试试", en: "Press & hold to try", ja: "長押しして試せます", ko: "길게 눌러 체험해 보세요", es: "Mantén pulsado para probar")
-                    )
-                    .font(.system(size: 10, weight: userTriggeredSuccess ? .semibold : .regular))
-                    .foregroundStyle(userTriggeredSuccess ? Color.green : Color.secondary.opacity(0.62))
+                    // Linear 0.22s hold fill bar (per gesture guidelines: linear progress during hold)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(isDark ? 0.10 : 0.08))
+                            .frame(width: 92, height: 3.5)
+
+                        Capsule()
+                            .fill(showPopup ? HoldVTheme.emerald : Color.accentColor)
+                            .frame(width: 92 * (showPopup && !isHoldingCombo ? 1.0 : holdProgress), height: 3.5)
+                    }
+
+                    // Live coaching feedback line
+                    Text(statusPrompt(showPopup: showPopup))
+                        .font(.system(size: 10.5, weight: (showPopup || shortTapHintVisible) ? .semibold : .regular))
+                        .foregroundStyle(
+                            showPopup
+                                ? HoldVTheme.emerald
+                                : (shortTapHintVisible ? HoldVTheme.amber : Color.secondary.opacity(0.72))
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.horizontal, 12)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, 10)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
+
+            OnboardingPracticeBadge(stepIndex: 1, totalSteps: 2, isCompleted: showPopup)
+                .padding(10)
         }
-        .task {
-            if reduceMotion {
-                demoKeysPressed = true
-                demoCardVisible = true
-                activeRow = 0
-                return
-            }
-            while !Task.isCancelled {
-                if userHoldingKeys || userTriggeredSuccess {
-                    try? await Task.sleep(for: .milliseconds(450))
-                    continue
+        .onAppear {
+            hasUnlocked = isCompleted
+            popupVisible = isCompleted
+            syncKeyboardMonitor(active: isActive)
+            if !reduceMotion && !isCompleted {
+                withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                    hintPulse = true
                 }
-                demoKeysPressed = false
-                demoCardVisible = false
-                activeRow = 0
-                try? await Task.sleep(for: .milliseconds(550))
-                guard !Task.isCancelled else { return }
-                if userHoldingKeys || userTriggeredSuccess { continue }
-
-                demoKeysPressed = true
-                try? await Task.sleep(for: .milliseconds(220))
-                guard !Task.isCancelled else { return }
-                if userHoldingKeys || userTriggeredSuccess { continue }
-
-                demoCardVisible = true
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !Task.isCancelled else { return }
-                if userHoldingKeys || userTriggeredSuccess { continue }
-
-                activeRow = 1
-                try? await Task.sleep(for: .milliseconds(650))
-                guard !Task.isCancelled else { return }
-
-                demoKeysPressed = false
-                try? await Task.sleep(for: .milliseconds(550))
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            syncKeyboardMonitor(active: active)
+            if !active {
+                cancelPendingHold()
+            }
+        }
+        .onChange(of: isCompleted) { _, done in
+            if done {
+                hasUnlocked = true
+                popupVisible = true
             }
         }
         .onDisappear {
-            holdTask?.cancel()
+            removeKeyboardMonitor()
+            cancelPendingHold()
         }
     }
 
-    private func miniClipRow(highlighted: Bool, icon: AnyView, title: String) -> some View {
-        HStack(spacing: 7) {
-            icon
-            Text(title)
-                .font(.system(size: 10.5, weight: highlighted ? .semibold : .regular))
-                .foregroundStyle(highlighted ? Color.white : Color.primary.opacity(0.84))
-                .lineLimit(1)
-            Spacer(minLength: 0)
+    private func statusPrompt(showPopup: Bool) -> String {
+        if showPopup {
+            return L10n.pick(
+                zh: "✓ 唤出成功！按 ↑ ↓ 选一条试试，或直接下一步",
+                en: "✓ Summoned! Try ↑ ↓ to highlight a row, or tap Next"
+            )
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4.5)
-        .background(
-            highlighted ? Color.accentColor : Color.clear,
-            in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        if shortTapHintVisible {
+            return L10n.pick(
+                zh: "短按是普通粘贴 · 再多按住 0.2 秒即可唤出",
+                en: "Quick tap pastes normally · Hold 0.2s longer to summon"
+            )
+        }
+        return L10n.pick(
+            zh: "按住键盘 ⌘V（或鼠标按住上方按键）0.2 秒",
+            en: "Hold ⌘V on keyboard (or press keys above) for 0.2s"
         )
     }
 
-    private func tactileKeycap(_ symbol: String, pressed: Bool, isDark: Bool) -> some View {
+    private func syncKeyboardMonitor(active: Bool) {
+        if active {
+            installKeyboardMonitorIfNeeded()
+        } else {
+            removeKeyboardMonitor()
+        }
+    }
+
+    private func installKeyboardMonitorIfNeeded() {
+        guard localEventMonitor == nil else { return }
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+            guard windowProvider()?.isKeyWindow == true else { return event }
+
+            switch event.type {
+            case .flagsChanged:
+                let cmdDown = event.modifierFlags.contains(.command)
+                isCommandDown = cmdDown
+                if !cmdDown && isHoldingCombo {
+                    endHoldAttempt()
+                }
+                return event
+
+            case .keyDown:
+                let code = Int(event.keyCode)
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+                // Real physical ⌘V (ANSI V = keyCode 9)
+                if code == 9 && flags == .command {
+                    isCommandDown = true
+                    if !event.isARepeat {
+                        beginHoldAttempt()
+                    }
+                    return nil
+                }
+
+                // Once popup is visible, real ↑ / ↓ move the highlighted row smoothly!
+                if (popupVisible || hasUnlocked) && flags.isEmpty && (code == 126 || code == 125) {
+                    let delta = (code == 125) ? 1 : 2
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        activeRow = (activeRow + delta) % 3
+                    }
+                    Haptics.tap(enabled: true)
+                    return nil
+                }
+                return event
+
+            case .keyUp:
+                if Int(event.keyCode) == 9 && isHoldingCombo {
+                    endHoldAttempt()
+                    return nil
+                }
+                return event
+
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeKeyboardMonitor() {
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+        isCommandDown = false
+    }
+
+    private func beginHoldAttempt() {
+        guard !isHoldingCombo else { return }
+        isHoldingCombo = true
+        currentHoldSucceeded = false
+        shortTapHintVisible = false
+        shortTapResetTask?.cancel()
+        holdProgress = 0
+
+        withAnimation(.linear(duration: Double(Self.holdThresholdMs) / 1000.0)) {
+            holdProgress = 1.0
+        }
+
+        holdTask?.cancel()
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Self.holdThresholdMs))
+            guard !Task.isCancelled, isHoldingCombo else { return }
+            currentHoldSucceeded = true
+            Haptics.commit(enabled: true)
+
+            if popupVisible || hasUnlocked {
+                retriggerBounce = true
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                retriggerBounce = false
+            } else {
+                withAnimation(.spring(duration: 0.38, bounce: 0.22)) {
+                    popupVisible = true
+                    hasUnlocked = true
+                    activeRow = 0
+                }
+                onComplete()
+            }
+        }
+    }
+
+    private func endHoldAttempt() {
+        guard isHoldingCombo else { return }
+        holdTask?.cancel()
+        holdTask = nil
+        isHoldingCombo = false
+
+        withAnimation(.easeOut(duration: 0.14)) {
+            holdProgress = 0
+        }
+
+        if !currentHoldSucceeded && !popupVisible && !hasUnlocked {
+            Haptics.tap(enabled: true)
+            withAnimation(.easeOut(duration: 0.18)) {
+                shortTapHintVisible = true
+            }
+            shortTapResetTask?.cancel()
+            shortTapResetTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(2600))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    shortTapHintVisible = false
+                }
+            }
+        }
+    }
+
+    private func cancelPendingHold() {
+        holdTask?.cancel()
+        holdTask = nil
+        shortTapResetTask?.cancel()
+        shortTapResetTask = nil
+        isHoldingCombo = false
+        holdProgress = 0
+    }
+
+    private func miniClipRow(index: Int, highlighted: Bool, icon: AnyView, title: String) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                activeRow = index
+            }
+            Haptics.tap(enabled: true)
+        } label: {
+            HStack(spacing: 7) {
+                icon
+                Text(title)
+                    .font(.system(size: 10.5, weight: highlighted ? .semibold : .regular))
+                    .foregroundStyle(highlighted ? Color.white : Color.primary.opacity(0.84))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                highlighted ? Color.accentColor : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func tactileKeycap(_ symbol: String, pressed: Bool, subtlePulse: Bool, isDark: Bool) -> some View {
         Text(symbol)
             .font(.system(size: 16, weight: .semibold, design: .rounded))
             .foregroundStyle(pressed ? Color.white : Color.primary.opacity(0.88))
-            .frame(width: 42, height: 36)
+            .frame(width: 44, height: 36)
             .background {
                 RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .fill(
@@ -1454,31 +1780,61 @@ private struct OnboardingHoldVHero: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                             .strokeBorder(
-                                pressed ? Color.accentColor : Color.primary.opacity(isDark ? 0.18 : 0.14),
-                                lineWidth: 0.8
+                                pressed
+                                    ? Color.accentColor
+                                    : (subtlePulse
+                                        ? Color.accentColor.opacity(0.55)
+                                        : Color.primary.opacity(isDark ? 0.18 : 0.14)),
+                                lineWidth: subtlePulse ? 1.15 : 0.8
                             )
                     }
                     .shadow(
-                        color: pressed ? Color.accentColor.opacity(0.35) : Color.black.opacity(isDark ? 0.30 : 0.08),
+                        color: pressed ? Color.accentColor.opacity(0.36) : Color.black.opacity(isDark ? 0.30 : 0.08),
                         radius: pressed ? 10 : 3,
                         y: pressed ? 2 : 2
                     )
             }
-            .scaleEffect(pressed ? 0.93 : 1.0)
-            .animation(.spring(duration: 0.24, bounce: 0.25), value: pressed)
+            .scaleEffect(pressed ? 0.92 : 1.0)
+            .animation(.spring(duration: 0.20, bounce: 0.25), value: pressed)
     }
 }
 
-/// Page 2 Hero: Miniature MacBook Notch Dynamic Island blooming symmetrically + silky drag-out card!
+/// Step 2/2 Hands-On Practice: Real 1:1 direct-manipulation card drag from the miniature Notch
+/// straight into the drop target below, with magnetic snap & commit haptics.
 private struct OnboardingNotchDragHero: View {
+    let isCompleted: Bool
+    let onComplete: () -> Void
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var islandOpen = false
-    @State private var cardFlying = false
-    @State private var dropSettled = false
+
+    private struct PracticeCard: Identifiable {
+        let id: Int
+        let label: String
+        let gradient: [Color]
+        let shadowColor: Color
+    }
+
+    private static let cards: [PracticeCard] = [
+        PracticeCard(id: 0, label: "IMG", gradient: [.cyan, .blue], shadowColor: .blue),
+        PracticeCard(id: 1, label: "#FF6B", gradient: [.orange, .pink], shadowColor: .pink),
+        PracticeCard(id: 2, label: "TXT", gradient: [.mint, .teal], shadowColor: .teal)
+    ]
+
+    @State private var draggingIndex: Int? = nil
+    @State private var dragTranslation: CGSize = .zero
+    @State private var isOverDropZone = false
+    @State private var droppedCardIndex: Int? = nil
+    @State private var missedHintVisible = false
+    @State private var guideArrowBob = false
+
+    private func cardBaseX(for index: Int) -> CGFloat {
+        CGFloat(index - 1) * 66
+    }
 
     var body: some View {
         let isDark = (colorScheme == .dark)
+        let mastered = isCompleted || droppedCardIndex != nil
 
         ZStack(alignment: .top) {
             // Miniature sleek MacBook display top edge
@@ -1494,99 +1850,203 @@ private struct OnboardingNotchDragHero: View {
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.08), lineWidth: 0.8)
+                        .strokeBorder(
+                            mastered
+                                ? HoldVTheme.emerald.opacity(isDark ? 0.38 : 0.34)
+                                : Color.primary.opacity(isDark ? 0.10 : 0.08),
+                            lineWidth: 0.9
+                        )
                 }
 
-            // Miniature Dynamic Island anchored dead top-center!
+            // Miniature Dynamic Island anchored dead top-center with 3 genuinely draggable cards!
             ZStack(alignment: .top) {
                 UnevenRoundedRectangle(
                     topLeadingRadius: 0,
-                    bottomLeadingRadius: islandOpen ? 16 : 8,
-                    bottomTrailingRadius: islandOpen ? 16 : 8,
+                    bottomLeadingRadius: 16,
+                    bottomTrailingRadius: 16,
                     topTrailingRadius: 0,
                     style: .continuous
                 )
                 .fill(Color.black)
-                .frame(width: islandOpen ? 236 : 84, height: islandOpen ? 82 : 17)
-                .shadow(color: Color.black.opacity(islandOpen ? 0.34 : 0), radius: 14, y: 6)
+                .frame(width: 242, height: 82)
+                .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
 
-                if islandOpen {
-                    HStack(spacing: 8) {
-                        miniIslandCard(gradient: [.cyan, .blue], label: "IMG")
-                        miniIslandCard(gradient: [.orange, .pink], label: "#FF6B")
-                            .opacity(cardFlying || dropSettled ? 0.22 : 1.0)
-                        miniIslandCard(gradient: [.mint, .teal], label: "TXT")
+                HStack(spacing: 8) {
+                    ForEach(Self.cards) { card in
+                        let isBeingDragged = (draggingIndex == card.id)
+                        miniIslandCard(gradient: card.gradient, label: card.label)
+                            .opacity(isBeingDragged ? 0.18 : 1.0)
+                            .overlay {
+                                if !mastered && card.id == 1 && draggingIndex == nil {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(guideArrowBob ? 0.85 : 0.35), lineWidth: 1.2)
+                                }
+                            }
+                            .contentShape(Rectangle().inset(by: -4))
+                            .gesture(
+                                DragGesture(minimumDistance: 1)
+                                    .onChanged { value in
+                                        if draggingIndex != card.id {
+                                            draggingIndex = card.id
+                                            missedHintVisible = false
+                                        }
+                                        dragTranslation = value.translation
+                                        let inside = isPointInDropZone(cardIndex: card.id, translation: value.translation)
+                                        if inside != isOverDropZone {
+                                            isOverDropZone = inside
+                                            if inside {
+                                                Haptics.tap(enabled: true)
+                                            }
+                                        }
+                                    }
+                                    .onEnded { value in
+                                        let inside = isPointInDropZone(cardIndex: card.id, translation: value.translation)
+                                        if inside {
+                                            Haptics.commit(enabled: true)
+                                            withAnimation(.spring(duration: 0.34, bounce: 0.22)) {
+                                                droppedCardIndex = card.id
+                                                draggingIndex = nil
+                                                dragTranslation = .zero
+                                                isOverDropZone = false
+                                                missedHintVisible = false
+                                            }
+                                            if !isCompleted {
+                                                onComplete()
+                                            }
+                                        } else {
+                                            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                                draggingIndex = nil
+                                                dragTranslation = .zero
+                                                isOverDropZone = false
+                                            }
+                                            if !mastered && value.translation.height > 10 {
+                                                withAnimation(.easeOut(duration: 0.18)) {
+                                                    missedHintVisible = true
+                                                }
+                                            }
+                                        }
+                                    }
+                            )
                     }
-                    .padding(.top, 24)
-                    .transition(.opacity.combined(with: .scale(scale: 0.86, anchor: .top)))
                 }
+                .padding(.top, 24)
             }
-            .animation(.spring(duration: 0.44, bounce: 0.18), value: islandOpen)
 
-            // Drop zone below the notch
+            // Gentle downward pull cue between notch and drop zone until mastered
+            if !mastered && draggingIndex == nil {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor.opacity(0.65))
+                    .offset(y: guideArrowBob ? 102 : 95)
+                    .allowsHitTesting(false)
+            }
+
+            // Interactive drop target zone below the notch
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.15, dash: [4, 3]))
-                    .foregroundStyle(dropSettled ? Color.green.opacity(0.68) : (cardFlying ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.14)))
-                    .frame(width: 158, height: 50)
-                    .background(
-                        (dropSettled ? Color.green.opacity(0.09) : (cardFlying ? Color.accentColor.opacity(0.05) : Color.clear)),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(
+                        style: StrokeStyle(lineWidth: isOverDropZone ? 1.6 : 1.15, dash: isOverDropZone ? [] : [4.5, 3.5])
                     )
+                    .foregroundStyle(
+                        isOverDropZone
+                            ? Color.accentColor
+                            : (mastered ? HoldVTheme.emerald.opacity(0.70) : Color.primary.opacity(isDark ? 0.18 : 0.16))
+                    )
+                    .frame(width: 210, height: 58)
+                    .background(
+                        (isOverDropZone
+                            ? Color.accentColor.opacity(isDark ? 0.16 : 0.10)
+                            : (mastered ? HoldVTheme.emerald.opacity(isDark ? 0.12 : 0.08) : Color.clear)),
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    )
+                    .scaleEffect(isOverDropZone ? 1.03 : 1.0)
 
-                if dropSettled {
+                if isOverDropZone {
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "arrow.down.circle.fill")
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.green)
-                        Text(L10n.pick(zh: "松手即粘贴", en: "Dropped & Pasted", ja: "ドロップで貼付", ko: "놓아서 붙여넣기", es: "Pegado al soltar"))
+                            .foregroundStyle(Color.accentColor)
+                        Text(L10n.pick(zh: "松手立即粘贴", en: "Release to Paste"))
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary.opacity(0.88))
+                            .foregroundStyle(Color.accentColor)
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                } else if let idx = droppedCardIndex ?? (isCompleted ? 1 : nil) {
+                    let card = Self.cards[idx]
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(LinearGradient(colors: card.gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 28, height: 22)
+                            .overlay {
+                                Text(card.label)
+                                    .font(.system(size: 6.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                            }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(HoldVTheme.emerald)
+                                Text(L10n.pick(zh: "松手即粘贴！", en: "Dropped & Pasted!"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.primary.opacity(0.90))
+                            }
+                            Text(L10n.pick(zh: "还可以继续拖其他卡片试试", en: "Try dragging another card too"))
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.90)))
+                } else {
+                    Text(
+                        missedHintVisible
+                            ? L10n.pick(zh: "再往下拖进虚线框里松手", en: "Drag further into this box & release")
+                            : L10n.pick(zh: "按住上方任意卡片拖到这里", en: "Drag any card above into here")
+                    )
+                    .font(.system(size: 10.5, weight: missedHintVisible ? .semibold : .medium))
+                    .foregroundStyle(missedHintVisible ? HoldVTheme.amber : Color.secondary.opacity(0.75))
                 }
             }
-            .offset(y: 136)
-            .animation(.spring(duration: 0.34, bounce: 0.16), value: dropSettled)
-            .animation(.easeOut(duration: 0.2), value: cardFlying)
+            .offset(y: 134)
+            .animation(.spring(duration: 0.24, bounce: 0.20), value: isOverDropZone)
+            .animation(.spring(duration: 0.30, bounce: 0.20), value: droppedCardIndex)
 
-            // Visible gliding card smoothly dragged from the notch straight into the drop zone!
-            miniIslandCard(gradient: [.orange, .pink], label: "#FF6B")
-                .shadow(color: Color.pink.opacity(0.35), radius: 12, y: 6)
-                .rotationEffect(.degrees(cardFlying && !dropSettled ? -4 : 0))
-                .scaleEffect(cardFlying && !dropSettled ? 1.06 : 0.90)
-                .opacity(cardFlying && !dropSettled ? 1.0 : 0.0)
-                .offset(y: cardFlying ? 138 : 24)
-                .animation(.spring(duration: 0.56, bounce: 0.14), value: cardFlying)
-                .animation(.easeOut(duration: 0.18), value: dropSettled)
+            // Top-right practice badge
+            HStack {
+                Spacer()
+                OnboardingPracticeBadge(stepIndex: 2, totalSteps: 2, isCompleted: mastered)
+            }
+            .padding(10)
+            .allowsHitTesting(false)
+
+            // Live 1:1 dragged floating card (zero spring lag while finger moves!)
+            if let idx = draggingIndex {
+                let card = Self.cards[idx]
+                let clampedTilt = min(max(Double(dragTranslation.width) * 0.08, -11), 11)
+                miniIslandCard(gradient: card.gradient, label: card.label)
+                    .shadow(color: card.shadowColor.opacity(0.42), radius: 14, y: 7)
+                    .scaleEffect(isOverDropZone ? 1.04 : 1.09)
+                    .rotationEffect(.degrees(clampedTilt))
+                    .offset(
+                        x: cardBaseX(for: idx) + dragTranslation.width,
+                        y: 24 + dragTranslation.height
+                    )
+                    .allowsHitTesting(false)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .task {
-            if reduceMotion {
-                islandOpen = true
-                cardFlying = false
-                dropSettled = true
-                return
-            }
-            while !Task.isCancelled {
-                islandOpen = false
-                cardFlying = false
-                dropSettled = false
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled else { return }
-
-                islandOpen = true
-                try? await Task.sleep(for: .milliseconds(650))
-                guard !Task.isCancelled else { return }
-
-                cardFlying = true
-                try? await Task.sleep(for: .milliseconds(560))
-                guard !Task.isCancelled else { return }
-
-                dropSettled = true
-                try? await Task.sleep(for: .milliseconds(1150))
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                guideArrowBob = true
             }
         }
+    }
+
+    private func isPointInDropZone(cardIndex: Int, translation: CGSize) -> Bool {
+        let centerX = cardBaseX(for: cardIndex) + translation.width
+        let centerY = 47 + translation.height
+        return abs(centerX) <= 118 && centerY >= 112 && centerY <= 212
     }
 
     private func miniIslandCard(gradient: [Color], label: String) -> some View {
@@ -1596,19 +2056,67 @@ private struct OnboardingNotchDragHero: View {
                 .frame(width: 58, height: 46)
             Text(label)
                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.95))
+                .foregroundStyle(.white.opacity(0.96))
         }
     }
 }
 
-/// Page 3 Hero: Miniature Quick Peek card cycling gently across Cutout, Smart Redact & Offline Translate!
-private struct OnboardingMagicPreviewHero: View {
+/// Step 4 Overview: Clean 2×3 visual reference explaining the remaining handy capabilities
+/// (no practice required — glanceable once so daily browsing stays 100% calm and uncluttered).
+private struct OnboardingShortcutsCheatsheetHero: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var activeChip = 0
+
+    private struct ShortcutTip: Identifiable {
+        let id: String
+        let keys: String
+        let title: String
+        let tint: Color
+    }
+
+    private var tips: [ShortcutTip] {
+        [
+            ShortcutTip(
+                id: "notch",
+                keys: L10n.pick(zh: "顶部灵动岛", en: "Notch Island"),
+                title: L10n.pick(zh: "滑到屏幕顶部随手存取", en: "Hover top edge to stash"),
+                tint: HoldVTheme.cobalt
+            ),
+            ShortcutTip(
+                id: "repeat",
+                keys: "⌘V ×2",
+                title: L10n.pick(zh: "连续粘贴 · 一次粘贴多份", en: "Repeat Paste · Multi-Copy"),
+                tint: Color(red: 0.96, green: 0.56, blue: 0.16)
+            ),
+            ShortcutTip(
+                id: "slots",
+                keys: "⌘1–9 · ⇧↩",
+                title: L10n.pick(zh: "数字瞬贴 / 粘贴纯文本", en: "Quick Slot / Plain Text"),
+                tint: HoldVTheme.emerald
+            ),
+            ShortcutTip(
+                id: "manage",
+                keys: "⌘P · ⌘D · ⌘Z",
+                title: L10n.pick(zh: "置顶 / 删除当前项 / 撤销", en: "Pin / Delete Hovered / Undo"),
+                tint: HoldVTheme.amber
+            ),
+            ShortcutTip(
+                id: "multi",
+                keys: "⌘ + Click",
+                title: L10n.pick(zh: "多选合并文本 / 打包 ZIP", en: "Multi-Select Merge / ZIP"),
+                tint: Color(red: 0.14, green: 0.66, blue: 1.0)
+            ),
+            ShortcutTip(
+                id: "stealth",
+                keys: L10n.pick(zh: "投屏隐身", en: "Stealth Mode"),
+                title: L10n.pick(zh: "录屏与会议共享自动隐藏", en: "Hidden from screen sharing"),
+                tint: Color(red: 0.93, green: 0.30, blue: 0.58)
+            )
+        ]
+    }
 
     var body: some View {
         let isDark = (colorScheme == .dark)
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
         ZStack {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1618,114 +2126,177 @@ private struct OnboardingMagicPreviewHero: View {
                         .strokeBorder(Color.primary.opacity(isDark ? 0.09 : 0.06), lineWidth: 0.8)
                 }
 
-            VStack(spacing: 14) {
-                // Miniature frosted Quick Peek card
-                ZStack {
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(isDark ? Color(white: 0.15) : Color.white)
-                        .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.09), radius: 12, y: 5)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .strokeBorder(activeTint.opacity(0.32), lineWidth: 1.0)
-                        }
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(tips) { tip in
+                    VStack(alignment: .leading, spacing: 4.5) {
+                        Text(tip.keys)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(tip.tint)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(tip.tint.opacity(isDark ? 0.18 : 0.11), in: Capsule())
 
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(activeTint.opacity(isDark ? 0.22 : 0.12))
-                                .frame(width: 48, height: 48)
-                            Image(systemName: activeSymbol)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(activeTint)
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(activeTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text(activeCaption)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
+                        Text(tip.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.88))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
                     }
-                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .background(
+                        isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.84),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.05), lineWidth: 0.6)
+                    }
                 }
-                .frame(width: 266, height: 78)
-                .animation(.spring(duration: 0.38, bounce: 0.14), value: activeChip)
-
-                // 3 clickable/interactive magic pills so users can even tap to preview!
-                HStack(spacing: 8) {
-                    magicPill(index: 0, symbol: "sparkles", label: L10n.pick(zh: "抠图贴纸", en: "Cutout", ja: "切抜", ko: "누끼", es: "Recorte"), tint: .purple)
-                    magicPill(index: 1, symbol: "eye.slash.fill", label: L10n.pick(zh: "隐私打码", en: "Redact", ja: "ぼかし", ko: "가림", es: "Ocultar"), tint: .blue)
-                    magicPill(index: 2, symbol: "translate", label: L10n.pick(zh: "离线翻译", en: "Translate", ja: "翻訳", ko: "번역", es: "Traducir"), tint: .teal)
-                }
             }
+            .padding(14)
         }
-        .task(id: activeChip) {
-            guard !reduceMotion else { return }
-            try? await Task.sleep(for: .milliseconds(2100))
-            guard !Task.isCancelled else { return }
-            withAnimation(.spring(duration: 0.36, bounce: 0.12)) {
-                activeChip = (activeChip + 1) % 3
+    }
+}
+
+// MARK: - Refined Monochrome / Emerald Button & Custom Checkbox (Zero Muddy System Blue)
+
+private struct OnboardingMonochromeButtonStyle: ButtonStyle {
+    enum Variant {
+        case monochrome
+        case emerald
+    }
+
+    var variant: Variant = .monochrome
+    var fullWidth: Bool = false
+    var verticalPadding: CGFloat = 8
+    var cornerRadius: CGFloat = 9
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isDark = (colorScheme == .dark)
+
+        let foreground: Color = {
+            switch variant {
+            case .monochrome:
+                return isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white
+            case .emerald:
+                return Color.white
             }
-        }
-    }
+        }()
 
-    private var activeTint: Color {
-        switch activeChip {
-        case 0: return .purple
-        case 1: return .blue
-        default: return .teal
-        }
-    }
-
-    private var activeSymbol: String {
-        switch activeChip {
-        case 0: return "sparkles"
-        case 1: return "eye.slash.fill"
-        default: return "translate"
-        }
-    }
-
-    private var activeTitle: String {
-        switch activeChip {
-        case 0: return L10n.pick(zh: "一键抠图 · 加白边贴纸", en: "Subject Cutout & Stickers", ja: "ワンクリック切り抜き", ko: "원클릭 누끼 & 스티커", es: "Recorte y stickers")
-        case 1: return L10n.pick(zh: "自动识别打码隐私信息", en: "Auto-Blur Sensitive Info", ja: "プライバシーを自動保護", ko: "민감 정보 자동 모자이크", es: "Censura automática")
-        default: return L10n.pick(zh: "断网也能直接离线翻译", en: "On-Device Offline Translate", ja: "オフライン翻訳して貼付", ko: "오프라인 즉시 번역", es: "Traducción sin conexión")
-        }
-    }
-
-    private var activeCaption: String {
-        switch activeChip {
-        case 0: return L10n.pick(zh: "透明 PNG 直接贴进聊天或设计稿", en: "Paste transparent PNG anywhere", ja: "透過 PNG をそのままペースト", ko: "투명 PNG 바로 붙여넣기", es: "Pega PNG transparente donde quieras")
-        case 1: return L10n.pick(zh: "人脸、手机号、验证码、API Key", en: "Faces, phones, OTPs & API keys", ja: "顔・電話番号・認証コード・APIキー", ko: "얼굴, 전화번호, 인증번호, API 키", es: "Rostros, teléfonos, códigos y claves")
-        default: return L10n.pick(zh: "还有汇率、单位、算式实时转换", en: "Plus live math, units & timezones", ja: "数式・単位・時差も自動で変換", ko: "수식·단위·시차도 실시간 변환", es: "También cálculos, unidades y horarios")
-        }
-    }
-
-    private func magicPill(index: Int, symbol: String, label: String, tint: Color) -> some View {
-        let active = (activeChip == index)
-        return Button {
-            withAnimation(.spring(duration: 0.34, bounce: 0.14)) {
-                activeChip = index
+        let fill: LinearGradient = {
+            switch variant {
+            case .monochrome:
+                return isDark
+                    ? LinearGradient(
+                        colors: [Color.white.opacity(0.96), Color.white.opacity(0.88)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    : LinearGradient(
+                        colors: [Color(red: 0.15, green: 0.16, blue: 0.19), Color(red: 0.08, green: 0.09, blue: 0.11)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+            case .emerald:
+                return LinearGradient(
+                    colors: [Color(red: 0.13, green: 0.76, blue: 0.49), HoldVTheme.emerald],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
+        }()
+
+        let shadowColor: Color = {
+            switch variant {
+            case .monochrome:
+                return Color.black.opacity(isDark ? 0.24 : 0.16)
+            case .emerald:
+                return HoldVTheme.emerald.opacity(0.32)
+            }
+        }()
+
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 16)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(
+                                Color.white.opacity(variant == .monochrome && isDark ? 0.45 : 0.18),
+                                lineWidth: 0.7
+                            )
+                    }
+                    .shadow(
+                        color: shadowColor,
+                        radius: configuration.isPressed ? 3 : 8,
+                        y: configuration.isPressed ? 1 : 3
+                    )
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.90 : 1.0) : 0.45)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.975 : 1.0)
+            .animation(HoldVMotion.press, value: configuration.isPressed)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+private struct OnboardingCheckboxToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isDark = (colorScheme == .dark)
+        Button {
+            withAnimation(HoldVMotion.snappy(reduceMotion: reduceMotion)) {
+                isOn.toggle()
+            }
+            Haptics.tap(enabled: true)
         } label: {
-            HStack(spacing: 4.5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            isOn
+                                ? (isDark ? Color.white.opacity(0.92) : Color(red: 0.12, green: 0.13, blue: 0.16))
+                                : HoldVTheme.controlWellFill(for: colorScheme)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(
+                                    isOn
+                                        ? Color.clear
+                                        : Color.primary.opacity(isDark ? 0.22 : 0.18),
+                                    lineWidth: 0.9
+                                )
+                        }
+                        .frame(width: 15.5, height: 15.5)
+
+                    if isOn {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white)
+                            .transition(.scale(scale: 0.5).combined(with: .opacity))
+                    }
+                }
+
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
-            .foregroundStyle(active ? Color.white : Color.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5.5)
-            .background(
-                active ? tint : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
-                in: Capsule()
-            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1770,13 +2341,13 @@ private struct AccessibilityDragPillView: View {
     private var dragDirectionPhrase: String {
         switch model.pillDockSide {
         case .below:
-            return L10n.pick(zh: "把左图拖上去", en: "drag icon up", ja: "左を上にドラッグ", ko: "왼쪽 아이콘을 위로", es: "arrastra el icono arriba")
+            return L10n.pick(zh: "把左图拖上去", en: "drag icon up")
         case .above:
-            return L10n.pick(zh: "把左图拖下去", en: "drag icon down", ja: "左を下にドラッグ", ko: "왼쪽 아이콘을 아래로", es: "arrastra el icono abajo")
+            return L10n.pick(zh: "把左图拖下去", en: "drag icon down")
         case .right:
-            return L10n.pick(zh: "把左图拖向左侧", en: "drag icon left", ja: "左を左へドラッグ", ko: "왼쪽 아이콘을 왼쪽으로", es: "arrastra a la izquierda")
+            return L10n.pick(zh: "把左图拖向左侧", en: "drag icon left")
         case .floating:
-            return L10n.pick(zh: "把左图拖进列表", en: "drag icon in", ja: "左をリストへ", ko: "왼쪽 아이콘을 드래그", es: "arrastra a la lista")
+            return L10n.pick(zh: "把左图拖进列表", en: "drag icon in")
         }
     }
 
@@ -1791,7 +2362,7 @@ private struct AccessibilityDragPillView: View {
                         .font(.system(size: 26, weight: .medium))
                         .foregroundStyle(.green)
                         .symbolEffect(.bounce, value: model.isGranted)
-                    Text(L10n.pick(zh: "太棒了！正在进入 HoldV…", en: "All Set! Starting HoldV…", ja: "準備完了！HoldV を起動中…", ko: "완료! HoldV 시작 중…", es: "¡Listo! Iniciando HoldV…"))
+                    Text(L10n.pick(zh: "太棒了！正在进入 HoldV…", en: "All Set! Starting HoldV…"))
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1821,7 +2392,7 @@ private struct AccessibilityDragPillView: View {
                                 .offset(y: (!model.isDragging && pulse && model.pillDockSide == .below) ? -1.5 : 0)
                             }
 
-                            Text(L10n.pick(zh: "可拖动", en: "Drag me", ja: "ドラッグ可", ko: "드래그", es: "Arrastra"))
+                            Text(L10n.pick(zh: "可拖动", en: "Drag me"))
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(Color.accentColor.opacity(0.88))
                         }
@@ -1840,8 +2411,8 @@ private struct AccessibilityDragPillView: View {
 
                                 Text(
                                     model.isDragging
-                                        ? L10n.pick(zh: "松手即可添加 HoldV", en: "Drop inside the list", ja: "リスト内で離してください", ko: "목록 안에 놓으세요", es: "Suelta dentro de la lista")
-                                        : L10n.pick(zh: "打开 HoldV 开关", en: "Turn on HoldV", ja: "HoldV をオンにする", ko: "HoldV 스위치 켜기", es: "Activa HoldV")
+                                        ? L10n.pick(zh: "松手即可添加 HoldV", en: "Drop inside the list")
+                                        : L10n.pick(zh: "打开 HoldV 开关", en: "Turn on HoldV")
                                 )
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.primary.opacity(0.95))
@@ -1865,13 +2436,10 @@ private struct AccessibilityDragPillView: View {
                             // Line 2: Calm Touch ID reassurance + fallback drag hint
                             Text(
                                 model.isDragging
-                                    ? L10n.pick(zh: "按提示用指纹或密码确认", en: "Confirm with Touch ID or password", ja: "Touch ID・パスワードで承認", ko: "지문 또는 암호로 확인", es: "Confirma con Touch ID o clave")
+                                    ? L10n.pick(zh: "按提示用指纹或密码确认", en: "Confirm with Touch ID or password")
                                     : L10n.pick(
                                         zh: "需指纹/密码 · 没看到就\(dragDirectionPhrase)",
-                                        en: "Touch ID / password · Missing? \(dragDirectionPhrase)",
-                                        ja: "Touch ID 承認 · なければ\(dragDirectionPhrase)",
-                                        ko: "지문/암호 확인 · 없으면 \(dragDirectionPhrase)",
-                                        es: "Touch ID · ¿No sale? \(dragDirectionPhrase)"
+                                        en: "Touch ID / password · Missing? \(dragDirectionPhrase)"
                                     )
                             )
                             .font(.system(size: 11))
@@ -1885,10 +2453,7 @@ private struct AccessibilityDragPillView: View {
                                     HStack(spacing: 3.5) {
                                         Text(L10n.pick(
                                             zh: "开关已开但没反应？",
-                                            en: "Already ON but not working?",
-                                            ja: "オンなのに反応しない？",
-                                            ko: "이미 켰는데 안 되나요?",
-                                            es: "¿Ya activado sin efecto?"
+                                            en: "Already ON but not working?"
                                         ))
                                         .font(.system(size: 10.5, weight: .medium))
                                         Image(systemName: model.isRescueTipExpanded ? "chevron.up" : "chevron.down")
@@ -1916,10 +2481,7 @@ private struct AccessibilityDragPillView: View {
 
                             Text(L10n.pick(
                                 zh: "在列表中选中 HoldV → 点左下角「−」移除 → 再把上面图标拖进列表即可恢复。",
-                                en: "Select HoldV in the list → click \"−\" to remove it → drag the icon above back into the list.",
-                                ja: "リストで HoldV を選択 → 左下の「−」で削除 → 上のアイコンを再度ドラッグしてください。",
-                                ko: "목록에서 HoldV 선택 → '−'로 삭제 → 위 아이콘을 목록으로 다시 드래그하세요.",
-                                es: "Selecciona HoldV → pulsa «−» para quitarlo → vuelve a arrastrar el icono a la lista."
+                                en: "Select HoldV in the list → click \"−\" to remove it → drag the icon above back into the list."
                             ))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -1944,7 +2506,7 @@ private struct AccessibilityDragPillView: View {
                             .background(Color.primary.opacity(0.07), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.pick(zh: "置顶系统设置", en: "Bring Settings to front", ja: "システム設定を前面へ", ko: "시스템 설정 앞으로", es: "Traer Ajustes al frente"))
+                    .help(L10n.pick(zh: "置顶系统设置", en: "Bring Settings to front"))
 
                     Button(action: onBackToGuide) {
                         Image(systemName: "xmark")
@@ -1954,7 +2516,7 @@ private struct AccessibilityDragPillView: View {
                             .background(Color.primary.opacity(0.07), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.pick(zh: "返回引导", en: "Back to guide", ja: "ガイドへ戻る", ko: "가이드로 돌아가기", es: "Volver"))
+                    .help(L10n.pick(zh: "返回引导", en: "Back to guide"))
                 }
                 .opacity(isHoveringCard ? 1 : 0.45)
                 .animation(.easeOut(duration: 0.14), value: isHoveringCard)

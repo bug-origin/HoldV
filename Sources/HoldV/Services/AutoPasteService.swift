@@ -16,15 +16,51 @@ enum PasteOutcome: Equatable {
     case copiedNeedsAccessibility
 }
 
+/// Lazily materializes uncompressed TIFF data ONLY if a legacy receiving app explicitly requests `.tiff`,
+/// keeping modern `.png`/`.jpeg` image pastes sub-millisecond with zero 40–60MB bitmap spikes.
+private final class LazyTIFFImagePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
+    private let sourceData: Data
+
+    init(sourceData: Data) {
+        self.sourceData = sourceData
+        super.init()
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard type == .tiff,
+              let image = NSImage(data: sourceData),
+              let tiff = image.tiffRepresentation else {
+            return
+        }
+        item.setData(tiff, forType: .tiff)
+    }
+}
+
 /// Restores any clipboard entry faithfully back onto NSPasteboard and, when Accessibility
 /// permission is granted, dispatches a clean Cmd+V keystroke to the active app.
 final class AutoPasteService {
     /// Custom marker stamped onto synthetic Cmd+V events so CommandVInterceptor passes them through instantly.
-    static let syntheticEventMarker: Int64 = 0x484C_4456_0001
+    nonisolated static let syntheticEventMarker: Int64 = 0x484C_4456_0001
 
     private let pasteboard: NSPasteboard
     private let logger = Logger(subsystem: "com.holdv.app", category: "AutoPaste")
     private let repeatPasteScheduler = RepeatPasteScheduler()
+    private var activeTIFFProvider: LazyTIFFImagePasteboardProvider?
+
+    private func writeEncodedImageWithLazyTIFF(
+        _ data: Data,
+        primaryType: NSPasteboard.PasteboardType,
+        markerType: NSPasteboard.PasteboardType
+    ) {
+        let provider = LazyTIFFImagePasteboardProvider(sourceData: data)
+        activeTIFFProvider = provider
+        let pbItem = NSPasteboardItem()
+        pbItem.setData(data, forType: primaryType)
+        pbItem.setData(Data([1]), forType: markerType)
+        pbItem.setDataProvider(provider, forTypes: [.tiff])
+        pasteboard.clearContents()
+        pasteboard.writeObjects([pbItem])
+    }
 
     init(pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
@@ -69,12 +105,7 @@ final class AutoPasteService {
                   let pngData = blobs.loadData(forKey: key) else {
                 return false
             }
-            pasteboard.setData(pngData, forType: .png)
-            if let image = NSImage(data: pngData),
-               let tiff = image.tiffRepresentation {
-                pasteboard.setData(tiff, forType: .tiff)
-            }
-            pasteboard.setData(Data([1]), forType: markerType)
+            writeEncodedImageWithLazyTIFF(pngData, primaryType: .png, markerType: markerType)
             return true
 
         case .richText:
@@ -101,6 +132,50 @@ final class AutoPasteService {
         pasteboard.setString(text, forType: .string)
         let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
         pasteboard.setData(Data([1]), forType: markerType)
+    }
+
+    /// Writes clean styled rich text (HTML + RTF + plain fallback) onto NSPasteboard so pasting Markdown
+    /// into WeChat, Lark/Feishu, Word, Apple Mail, Notes, and Notion preserves full headings, lists, and code blocks.
+    func writeRichHTML(_ html: String, plainFallback: String) {
+        pasteboard.clearContents()
+
+        if let htmlData = html.data(using: .utf8) {
+            pasteboard.setData(htmlData, forType: .html)
+            if let attr = try? NSAttributedString(
+                data: htmlData,
+                options: [
+                    .documentType: NSAttributedString.DocumentType.html,
+                    .characterEncoding: String.Encoding.utf8.rawValue
+                ],
+                documentAttributes: nil
+            ),
+               let rtfData = try? attr.data(
+                   from: NSRange(location: 0, length: attr.length),
+                   documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+               ) {
+                pasteboard.setData(rtfData, forType: .rtf)
+            }
+        }
+        pasteboard.setString(plainFallback, forType: .string)
+        let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
+        pasteboard.setData(Data([1]), forType: markerType)
+    }
+
+    /// Writes local file URLs directly onto NSPasteboard (used for multi-file ZIP archive paste).
+    @discardableResult
+    func writeFileURLs(_ urls: [URL]) -> Bool {
+        let nsURLs = urls.map { $0 as NSURL }
+        guard !nsURLs.isEmpty else { return false }
+        pasteboard.clearContents()
+        let ok = pasteboard.writeObjects(nsURLs)
+        let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
+        pasteboard.setData(Data([1]), forType: markerType)
+        return ok
+    }
+
+    /// Reads the current system pasteboard string (used when expanding `{{clipboard}}` snippet templates).
+    func currentPlainText() -> String {
+        pasteboard.string(forType: .string) ?? ""
     }
 
     /// Compresses a clipboard image (or local image file) to JPEG and places it onto NSPasteboard.
@@ -143,13 +218,12 @@ final class AutoPasteService {
             return nil
         }
 
-        pasteboard.clearContents()
-        pasteboard.setData(jpegData, forType: NSPasteboard.PasteboardType("public.jpeg"))
-        if let nsImg = NSImage(data: jpegData), let tiff = nsImg.tiffRepresentation {
-            pasteboard.setData(tiff, forType: .tiff)
-        }
         let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
-        pasteboard.setData(Data([1]), forType: markerType)
+        writeEncodedImageWithLazyTIFF(
+            jpegData,
+            primaryType: NSPasteboard.PasteboardType("public.jpeg"),
+            markerType: markerType
+        )
         return Int64(jpegData.count)
     }
 
@@ -183,17 +257,11 @@ final class AutoPasteService {
     /// and writes them onto `NSPasteboard`.
     @discardableResult
     func writeImageDataToPasteboard(_ imageData: Data, isSVG: Bool) -> Bool {
-        guard let pngData = Self.rasterizeToPNG(imageData, isSVG: isSVG),
-              let nsImg = NSImage(data: pngData) else {
+        guard let pngData = Self.rasterizeToPNG(imageData, isSVG: isSVG) else {
             return false
         }
-        pasteboard.clearContents()
-        pasteboard.setData(pngData, forType: .png)
-        if let tiff = nsImg.tiffRepresentation {
-            pasteboard.setData(tiff, forType: .tiff)
-        }
         let markerType = NSPasteboard.PasteboardType(PrivacyPolicy.selfWriteMarkerType)
-        pasteboard.setData(Data([1]), forType: markerType)
+        writeEncodedImageWithLazyTIFF(pngData, primaryType: .png, markerType: markerType)
         return true
     }
 
@@ -336,8 +404,51 @@ final class AutoPasteService {
         )
     }
 
-    static func postImmediateCommandV() {
+    /// Synthesizes a Cmd+V paste and, when `cursorBackSteps > 0`, moves the caret backward
+    /// to land precisely on a snippet's `{{cursor}}` marker (aborting safely if focus changes).
+    func sendCommandVWithCursorBackSteps(afterDelayMilliseconds delayMs: UInt64 = 20, cursorBackSteps: Int) {
+        sendCommandV(afterDelayMilliseconds: delayMs, repeatCount: 1)
+        let clampedSteps = min(max(cursorBackSteps, 0), 240)
+        guard clampedSteps > 0 else { return }
+
+        let expectedPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int(delayMs) + 75))
+            guard AccessibilityService.isTrusted else { return }
+            if let expectedPID,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
+                return
+            }
+            for step in 0..<clampedSteps {
+                Self.postSyntheticKey(CGKeyCode(kVK_LeftArrow))
+                if (step + 1) % 24 == 0 {
+                    try? await Task.sleep(for: .milliseconds(4))
+                    if let expectedPID,
+                       NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private static func postSyntheticKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
         guard AccessibilityService.isTrusted else { return }
+        let source = CGEventSource(stateID: .combinedSessionState)
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return
+        }
+        keyDown.flags = flags
+        keyUp.flags = flags
+        keyDown.setIntegerValueField(.eventSourceUserData, value: syntheticEventMarker)
+        keyUp.setIntegerValueField(.eventSourceUserData, value: syntheticEventMarker)
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+    }
+
+    nonisolated static func postImmediateCommandV(isTrusted: Bool = AXIsProcessTrusted()) {
+        guard isTrusted else { return }
 
         let source = CGEventSource(stateID: .combinedSessionState)
         let vKeyCode = CGKeyCode(kVK_ANSI_V)

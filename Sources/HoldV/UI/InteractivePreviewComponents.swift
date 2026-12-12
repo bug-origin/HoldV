@@ -157,31 +157,102 @@ final class MediaViewportTransform {
     }
 }
 
-/// Central router bridging CGEventTap trackpad gestures (pinch `.magnify` and two-finger `.smartMagnify`)
-/// directly to the hovered HoldV Quick Peek media viewport — even while `QuickPeekPanel` is non-activating
-/// and non-key (`NSApp.isActive == false`), preventing apps behind HoldV from accidentally zooming.
+/// Central router managing an on-demand CGEventTap for trackpad gestures (`kCGEventGesture`, type 29)
+/// ONLY while a zoomable Quick Peek media view is actually mounted and visible on screen.
+/// When Quick Peek is closed, ZERO system trackpad gestures are intercepted by HoldV.
 final class MediaGestureRouter {
     static let shared = MediaGestureRouter()
 
     fileprivate weak var activeView: NativeMediaInteractionNSView?
-    /// True while `CommandVInterceptor`'s CGEventTap is intercepting `kCGEventGesture` (type 29),
+    private var isQuickPeekVisible: Bool = false
+    private var gestureTap: CFMachPort?
+    private var gestureSource: CFRunLoopSource?
+
+    /// True while the on-demand gesture `CGEventTap` is actively intercepting `kCGEventGesture` (type 29),
     /// avoiding duplicate handling by the AppKit global fallback monitor.
-    var isCGEventTapHandlingGestures: Bool = false
+    private(set) var isCGEventTapHandlingGestures: Bool = false
 
     private init() {}
 
     var hasActiveTarget: Bool {
-        guard let view = activeView, let window = view.window, window.isVisible else { return false }
+        guard isQuickPeekVisible, let view = activeView, let window = view.window, window.isVisible else { return false }
         return true
+    }
+
+    func setQuickPeekVisible(_ visible: Bool) {
+        isQuickPeekVisible = visible
+        reconcileOnDemandGestureTap()
     }
 
     fileprivate func register(_ view: NativeMediaInteractionNSView) {
         activeView = view
+        reconcileOnDemandGestureTap()
     }
 
     fileprivate func unregister(_ view: NativeMediaInteractionNSView) {
         if activeView === view {
             activeView = nil
+            reconcileOnDemandGestureTap()
+        }
+    }
+
+    private func reconcileOnDemandGestureTap() {
+        let shouldRun = isQuickPeekVisible
+            && activeView != nil
+            && AccessibilityService.isTrusted
+
+        if shouldRun {
+            if let tap = gestureTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                isCGEventTapHandlingGestures = true
+                return
+            }
+            let mask: CGEventMask = (1 << 29)
+            let callback: CGEventTapCallBack = { _, type, event, _ in
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    MainActor.assumeIsolated {
+                        if let tap = MediaGestureRouter.shared.gestureTap {
+                            CGEvent.tapEnable(tap: tap, enable: true)
+                        }
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+                guard type.rawValue == 29 else {
+                    return Unmanaged.passUnretained(event)
+                }
+                let consumed = MainActor.assumeIsolated {
+                    MediaGestureRouter.shared.handleCGEventGesture(event)
+                }
+                return consumed ? nil : Unmanaged.passUnretained(event)
+            }
+            guard let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: nil
+            ),
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                isCGEventTapHandlingGestures = false
+                return
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            gestureTap = tap
+            gestureSource = source
+            isCGEventTapHandlingGestures = true
+        } else {
+            if let source = gestureSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                gestureSource = nil
+            }
+            if let tap = gestureTap {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFMachPortInvalidate(tap)
+                gestureTap = nil
+            }
+            isCGEventTapHandlingGestures = false
         }
     }
 
@@ -637,7 +708,7 @@ struct ZoomableMediaStage<Content: View>: View {
             }
             .buttonStyle(.plain)
             .disabled(!transform.isZoomed)
-            .help(L10n.pick(zh: "缩小", en: "Zoom Out", ja: "縮小", ko: "축소", es: "Alejar"))
+            .help(L10n.pick(zh: "缩小", en: "Zoom Out"))
 
             Button {
                 transform.reset(animated: true)
@@ -652,10 +723,7 @@ struct ZoomableMediaStage<Content: View>: View {
             .buttonStyle(.plain)
             .help(L10n.pick(
                 zh: "点击还原大小（双指捏合 / 滚轮缩放 / 拖拽平移）",
-                en: "Reset zoom (pinch, scroll wheel to zoom, drag to pan)",
-                ja: "クリックでリセット（ピンチ・スクロールで拡大縮小・ドラッグで移動）",
-                ko: "클릭하여 초기화 (핀치/휠 확대·축소, 드래그 이동)",
-                es: "Restablecer zoom (pellizca o rueda para ampliar, arrastra para mover)"
+                en: "Reset zoom (pinch, scroll wheel to zoom, drag to pan)"
             ))
 
             Button {
@@ -669,7 +737,7 @@ struct ZoomableMediaStage<Content: View>: View {
             }
             .buttonStyle(.plain)
             .disabled(transform.scale >= MediaViewportTransform.maxScale)
-            .help(L10n.pick(zh: "放大", en: "Zoom In", ja: "拡大", ko: "확대", es: "Acercar"))
+            .help(L10n.pick(zh: "放大", en: "Zoom In"))
 
             if allowRotate {
                 Rectangle()
@@ -687,7 +755,7 @@ struct ZoomableMediaStage<Content: View>: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(L10n.pick(zh: "顺时针旋转 90°", en: "Rotate 90°", ja: "90° 回転", ko: "90° 회전", es: "Girar 90°"))
+                .help(L10n.pick(zh: "顺时针旋转 90°", en: "Rotate 90°"))
             }
         }
         .padding(.horizontal, 5)
@@ -725,6 +793,7 @@ struct InteractiveCodeView: View {
     @State private var minifiedJSONCandidate: String? = nil
     @State private var truncatedChars: Int = 0
     @State private var totalLineCount: Int = 1
+    @State private var formatSweepToken: Int = 0
 
     nonisolated private static let maxPreviewChars = 8192
 
@@ -807,10 +876,7 @@ struct InteractiveCodeView: View {
                     if truncatedChars > 0 {
                         Text(L10n.pick(
                             zh: "… 还有 \(truncatedChars) 字符（粘贴时保持完整内容）",
-                            en: "… \(truncatedChars) more chars (full content pasted)",
-                            ja: "… 他 \(truncatedChars) 文字（ペースト時は全文保持）",
-                            ko: "… \(truncatedChars)자 더 있음 (붙여넣기 시 전체 유지)",
-                            es: "… \(truncatedChars) caracteres más (se pegará completo)"
+                            en: "… \(truncatedChars) more chars (full content pasted)"
                         ))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary.opacity(0.68))
@@ -825,6 +891,17 @@ struct InteractiveCodeView: View {
                 Color.primary.opacity(isDark ? 0.065 : 0.035),
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
+            .overlay {
+                LuminousSurfaceSweepOverlay(
+                    triggerToken: formatSweepToken,
+                    direction: .leftToRight,
+                    tint: HoldVTheme.cobalt,
+                    secondaryTint: Color(red: 0.22, green: 0.78, blue: 1.0),
+                    cornerRadius: 10,
+                    duration: 0.44,
+                    playOnAppear: false
+                )
+            }
         }
         .task(id: "\(itemID.uuidString)-\(rawSource.hashValue)-\(language.rawValue)") {
             foldedStartLines = []
@@ -891,6 +968,7 @@ struct InteractiveCodeView: View {
                     withAnimation(.easeOut(duration: 0.14)) {
                         useFormatted.toggle()
                     }
+                    formatSweepToken &+= 1
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: useFormatted ? "text.alignleft" : "wand.and.stars")
@@ -909,10 +987,7 @@ struct InteractiveCodeView: View {
                 .buttonStyle(.plain)
                 .help(L10n.pick(
                     zh: "切换格式化 / 原始样式",
-                    en: "Toggle formatted / raw view",
-                    ja: "整形表示 / 原文を切り替え",
-                    ko: "정렬 보기 / 원본 전환",
-                    es: "Alternar formato / original"
+                    en: "Toggle formatted / raw view"
                 ))
             }
 
@@ -921,14 +996,14 @@ struct InteractiveCodeView: View {
                     appState.pasteCustomText(
                         activeSource,
                         label: useFormatted
-                            ? L10n.pick(zh: "格式化代码", en: "Formatted Code", ja: "整形済みコード", ko: "정렬된 코드", es: "código formateado")
-                            : L10n.pick(zh: "压缩 JSON", en: "Minified JSON", ja: "圧縮 JSON", ko: "압축된 JSON", es: "JSON minificado")
+                            ? L10n.pick(zh: "格式化代码", en: "Formatted Code")
+                            : L10n.pick(zh: "压缩 JSON", en: "Minified JSON")
                     )
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 9, weight: .semibold))
-                        Text(L10n.pick(zh: "粘贴此版", en: "Paste", ja: "貼付", ko: "붙여넣기", es: "Pegar"))
+                        Text(L10n.pick(zh: "粘贴此版", en: "Paste"))
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(Color.white)
@@ -957,8 +1032,8 @@ struct InteractiveCodeView: View {
                             .font(.system(size: 10, weight: .medium))
                         Text(
                             allTopLevelFolded
-                                ? L10n.pick(zh: "展开", en: "Expand", ja: "展開", ko: "펼치기", es: "Expandir")
-                                : L10n.pick(zh: "折叠", en: "Fold", ja: "折畳", ko: "접기", es: "Plegar")
+                                ? L10n.pick(zh: "展开", en: "Expand")
+                                : L10n.pick(zh: "折叠", en: "Fold")
                         )
                         .font(.system(size: 10, weight: .medium))
                     }
@@ -973,10 +1048,7 @@ struct InteractiveCodeView: View {
                 .buttonStyle(.plain)
                 .help(L10n.pick(
                     zh: "一键折叠或展开代码块",
-                    en: "Fold or expand all code blocks",
-                    ja: "コードブロックを一括で折りたたみ・展開",
-                    ko: "코드 블록 모두 접기/펼치기",
-                    es: "Plegar o expandir todos los bloques"
+                    en: "Fold or expand all code blocks"
                 ))
             }
 
@@ -990,12 +1062,12 @@ struct InteractiveCodeView: View {
     private var formatToggleTitle: String {
         if language == .json {
             return useFormatted
-                ? L10n.pick(zh: "已格式化", en: "Pretty", ja: "整形済", ko: "정렬됨", es: "Formato")
-                : L10n.pick(zh: "单行", en: "Compact", ja: "1行", ko: "압축", es: "Compacto")
+                ? L10n.pick(zh: "已格式化", en: "Pretty")
+                : L10n.pick(zh: "单行", en: "Compact")
         }
         return useFormatted
-            ? L10n.pick(zh: "已格式化", en: "Formatted", ja: "整形済", ko: "정렬됨", es: "Formateado")
-            : L10n.pick(zh: "格式化", en: "Format", ja: "整形", ko: "정렬", es: "Formatear")
+            ? L10n.pick(zh: "已格式化", en: "Formatted")
+            : L10n.pick(zh: "格式化", en: "Format")
     }
 
     @ViewBuilder
@@ -1113,15 +1185,15 @@ struct Base64ImagePreviewStage: View {
                 // Segmented Image ↔ Raw toggle
                 HStack(spacing: 1) {
                     modeToggleButton(
-                        title: L10n.pick(zh: "图片", en: "Image", ja: "画像", ko: "이미지", es: "Imagen"),
+                        title: L10n.pick(zh: "图片", en: "Image"),
                         active: showAsImage
                     ) {
                         withAnimation(.easeOut(duration: 0.14)) { showAsImage = true }
                     }
                     modeToggleButton(
                         title: payload.isSVG
-                            ? L10n.pick(zh: "源码", en: "SVG", ja: "コード", ko: "코드", es: "Código")
-                            : L10n.pick(zh: "原文", en: "Text", ja: "原文", ko: "원문", es: "Texto"),
+                            ? L10n.pick(zh: "源码", en: "SVG")
+                            : L10n.pick(zh: "原文", en: "Text"),
                         active: !showAsImage
                     ) {
                         withAnimation(.easeOut(duration: 0.14)) { showAsImage = false }
@@ -1190,8 +1262,8 @@ struct Base64ImagePreviewStage: View {
                             .font(.system(size: 10, weight: .semibold))
                         Text(
                             appState.preferences.autoPasteOnSelect
-                                ? L10n.pick(zh: "转为图片并粘贴", en: "Convert & Paste Image", ja: "画像に変換して貼付", ko: "이미지로 변환 후 붙여넣기", es: "Convertir y pegar")
-                                : L10n.pick(zh: "转为图片复制", en: "Copy as Image", ja: "画像としてコピー", ko: "이미지로 복사", es: "Copiar como imagen")
+                                ? L10n.pick(zh: "转为图片并粘贴", en: "Convert & Paste Image")
+                                : L10n.pick(zh: "转为图片复制", en: "Copy as Image")
                         )
                         .font(.system(size: 10.5, weight: .semibold))
                     }
@@ -1212,7 +1284,7 @@ struct Base64ImagePreviewStage: View {
                     HStack(spacing: 3.5) {
                         Image(systemName: "square.and.arrow.down")
                             .font(.system(size: 9.5, weight: .medium))
-                        Text(L10n.pick(zh: "存为图片", en: "Save", ja: "保存", ko: "저장", es: "Guardar"))
+                        Text(L10n.pick(zh: "存为图片", en: "Save"))
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(.primary.opacity(0.86))
@@ -1230,7 +1302,7 @@ struct Base64ImagePreviewStage: View {
                         label: payload.isSVG ? "SVG" : "Base64"
                     )
                 } label: {
-                    Text(L10n.pick(zh: "用原文", en: "Use Text", ja: "原文を使用", ko: "원문 사용", es: "Usar texto"))
+                    Text(L10n.pick(zh: "用原文", en: "Use Text"))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary.opacity(0.88))
                         .padding(.horizontal, 7)

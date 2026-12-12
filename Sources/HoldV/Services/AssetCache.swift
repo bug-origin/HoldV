@@ -18,11 +18,40 @@ final class AssetCache {
 
     private init() {
         appIconCache.countLimit = 160
+        appIconCache.totalCostLimit = 8 * 1024 * 1024
         fileIconCache.countLimit = 300
-        imageCache.countLimit = 260
+        fileIconCache.totalCostLimit = 12 * 1024 * 1024
+        imageCache.countLimit = 220
+        imageCache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    private static func byteCost(for cgImage: CGImage) -> Int {
+        max(1, cgImage.bytesPerRow * cgImage.height)
+    }
+
+    private static func estimatedByteCost(for image: NSImage, fallbackPixels: Int = 24) -> Int {
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return max(1, rep.pixelsWide * rep.pixelsHigh * 4)
+        }
+        let w = max(Int(image.size.width), fallbackPixels)
+        let h = max(Int(image.size.height), fallbackPixels)
+        return max(1, w * h * 4)
+    }
+
+    private func recordMissingAppBundleID(_ bundleID: String) {
+        if missingAppBundleIDs.count >= 256 {
+            missingAppBundleIDs.removeAll(keepingCapacity: true)
+        }
+        missingAppBundleIDs.insert(bundleID)
     }
 
     // MARK: - App Icons
+
+    /// Zero-I/O cache-only lookup (~50ns). Never invokes LaunchServices IPC on the main actor.
+    func cachedAppIcon(forBundleID bundleID: String?) -> NSImage? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        return appIconCache.object(forKey: bundleID as NSString)
+    }
 
     func appIcon(forBundleID bundleID: String?) -> NSImage? {
         guard let bundleID, !bundleID.isEmpty else { return nil }
@@ -34,12 +63,36 @@ final class AssetCache {
             return nil
         }
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            missingAppBundleIDs.insert(bundleID)
+            recordMissingAppBundleID(bundleID)
             return nil
         }
         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: 24, height: 24)
-        appIconCache.setObject(icon, forKey: key)
+        appIconCache.setObject(icon, forKey: key, cost: Self.estimatedByteCost(for: icon))
+        return icon
+    }
+
+    /// Loads an app icon asynchronously without stalling scroll or animation frames.
+    func loadAppIconAsync(forBundleID bundleID: String?) async -> NSImage? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        let key = bundleID as NSString
+        if let cached = appIconCache.object(forKey: key) {
+            return cached
+        }
+        if missingAppBundleIDs.contains(bundleID) {
+            return nil
+        }
+        let resolved = await Self.resolveApplicationPathsOffMain(bundleIDs: [bundleID])
+        guard let path = resolved.first?.1 else {
+            recordMissingAppBundleID(bundleID)
+            return nil
+        }
+        if let cached = appIconCache.object(forKey: key) {
+            return cached
+        }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        icon.size = NSSize(width: 24, height: 24)
+        appIconCache.setObject(icon, forKey: key, cost: Self.estimatedByteCost(for: icon))
         return icon
     }
 
@@ -61,9 +114,9 @@ final class AssetCache {
                 if let path {
                     let icon = NSWorkspace.shared.icon(forFile: path)
                     icon.size = NSSize(width: 24, height: 24)
-                    self.appIconCache.setObject(icon, forKey: key)
+                    self.appIconCache.setObject(icon, forKey: key, cost: Self.estimatedByteCost(for: icon))
                 } else {
-                    self.missingAppBundleIDs.insert(bundleID)
+                    self.recordMissingAppBundleID(bundleID)
                 }
             }
         }
@@ -94,7 +147,7 @@ final class AssetCache {
                 : NSWorkspace.shared.icon(for: .init(filenameExtension: ext) ?? .data)
         }
         icon.size = NSSize(width: 24, height: 24)
-        fileIconCache.setObject(icon, forKey: key)
+        fileIconCache.setObject(icon, forKey: key, cost: Self.estimatedByteCost(for: icon))
         return icon
     }
 
@@ -120,7 +173,7 @@ final class AssetCache {
         }
         guard let cgImage else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        imageCache.setObject(image, forKey: cacheKey)
+        imageCache.setObject(image, forKey: cacheKey, cost: Self.byteCost(for: cgImage))
         return image
     }
 
@@ -135,7 +188,7 @@ final class AssetCache {
               let image = NSImage(data: data) else {
             return nil
         }
-        imageCache.setObject(image, forKey: cacheKey)
+        imageCache.setObject(image, forKey: cacheKey, cost: Self.estimatedByteCost(for: image, fallbackPixels: 512))
         return image
     }
 
@@ -152,7 +205,7 @@ final class AssetCache {
             return nil
         }
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        imageCache.setObject(img, forKey: cacheKey)
+        imageCache.setObject(img, forKey: cacheKey, cost: Self.byteCost(for: cg))
         return img
     }
 
@@ -170,7 +223,7 @@ final class AssetCache {
             return nil
         }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        imageCache.setObject(image, forKey: cacheKey)
+        imageCache.setObject(image, forKey: cacheKey, cost: Self.byteCost(for: cg))
         return image
     }
 
@@ -193,7 +246,7 @@ final class AssetCache {
             return nil
         }
         let image = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
-        imageCache.setObject(image, forKey: cacheKey)
+        imageCache.setObject(image, forKey: cacheKey, cost: Self.byteCost(for: cgThumb))
         return image
     }
 

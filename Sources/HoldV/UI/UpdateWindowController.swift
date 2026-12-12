@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Minimalist native frosted-glass window for checking, downloading, verifying, and installing
 /// GitHub Releases updates.
-final class UpdateWindowController {
+final class UpdateWindowController: NSObject, NSWindowDelegate {
     private static let windowSize = NSSize(width: 462, height: 386)
 
     private let updateService: UpdateService
@@ -12,6 +12,7 @@ final class UpdateWindowController {
 
     init(updateService: UpdateService) {
         self.updateService = updateService
+        super.init()
     }
 
     func refreshWindowTitle() {
@@ -19,7 +20,7 @@ final class UpdateWindowController {
     }
 
     private static var localizedWindowTitle: String {
-        L10n.pick(zh: "HoldV 软件更新", en: "HoldV Software Update", ja: "HoldV アップデート", ko: "HoldV 소프트웨어 업데이트", es: "Actualización de HoldV")
+        L10n.pick(zh: "HoldV 软件更新", en: "HoldV Software Update")
     }
 
     func show() {
@@ -33,7 +34,7 @@ final class UpdateWindowController {
         let rootView = UpdateWindowRootView(
             updateService: updateService,
             onClose: { [weak self] in
-                self?.window?.orderOut(nil)
+                self?.closeAndReleaseWindow()
             }
         )
         let hosting = NSHostingController(rootView: rootView)
@@ -47,9 +48,23 @@ final class UpdateWindowController {
         window.setContentSize(Self.windowSize)
         window.center()
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = window
+    }
+
+    private func closeAndReleaseWindow() {
+        guard let window else { return }
+        window.delegate = nil
+        window.orderOut(nil)
+        window.contentViewController = nil
+        self.window = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window else { return }
+        closeAndReleaseWindow()
     }
 }
 
@@ -82,17 +97,14 @@ private struct UpdateWindowRootView: View {
                     statusStage(
                         symbol: nil,
                         tint: .accentColor,
-                        title: L10n.pick(zh: "正在检查新版本…", en: "Checking for Updates…", ja: "アップデートを確認中…", ko: "업데이트 확인 중…", es: "Buscando actualizaciones…"),
+                        title: L10n.pick(zh: "正在检查新版本…", en: "Checking for Updates…"),
                         detail: L10n.pick(
-                            zh: "正在向 GitHub Releases 查询最新正式版本（当前 v\(updateService.currentVersionString)）",
-                            en: "Checking GitHub Releases for the latest version (current v\(updateService.currentVersionString))",
-                            ja: "GitHub Releases で最新バージョンを確認しています（現在 v\(updateService.currentVersionString)）",
-                            ko: "GitHub 릴리스에서 최신 버전을 확인하고 있습니다 (현재 v\(updateService.currentVersionString))",
-                            es: "Consultando la versión más reciente en GitHub Releases (actual v\(updateService.currentVersionString))"
+                            zh: "正在查询 HoldV 最新正式版本（当前 v\(updateService.currentVersionString)）",
+                            en: "Checking HoldV release channel for the latest version (current v\(updateService.currentVersionString))"
                         ),
                         showSpinner: true
                     ) {
-                        Button(L10n.pick(zh: "关闭", en: "Close", ja: "閉じる", ko: "닫기", es: "Cerrar"), action: onClose)
+                        Button(L10n.pick(zh: "关闭", en: "Close"), action: onClose)
                             .buttonStyle(.bordered)
                     }
 
@@ -100,22 +112,19 @@ private struct UpdateWindowRootView: View {
                     statusStage(
                         symbol: "checkmark.seal.fill",
                         tint: .green,
-                        title: L10n.pick(zh: "HoldV 已是最新版本", en: "HoldV Is Up to Date", ja: "HoldV は最新バージョンです", ko: "HoldV가 최신 버전입니다", es: "HoldV está actualizado"),
+                        title: L10n.pick(zh: "HoldV 已是最新版本", en: "HoldV Is Up to Date"),
                         detail: L10n.pick(
                             zh: "当前运行版本为 v\(current)，无需更新。",
-                            en: "You're running v\(current), the latest release.",
-                            ja: "現在のバージョン v\(current) は最新です。",
-                            ko: "현재 최신 버전 v\(current)을(를) 사용 중입니다.",
-                            es: "Estás usando v\(current), la versión más reciente."
+                            en: "You're running v\(current), the latest release."
                         ),
                         showSpinner: false
                     ) {
-                        Button(L10n.pick(zh: "前往 GitHub", en: "Open GitHub", ja: "GitHub を開く", ko: "GitHub 열기", es: "Abrir GitHub")) {
+                        Button(L10n.pick(zh: "前往 GitHub", en: "Open GitHub")) {
                             NSWorkspace.shared.open(UpdateService.releasesPageURL)
                         }
                         .buttonStyle(.bordered)
 
-                        Button(L10n.pick(zh: "好", en: "OK", ja: "OK", ko: "확인", es: "Aceptar"), action: onClose)
+                        Button(L10n.pick(zh: "好", en: "OK"), action: onClose)
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                     }
@@ -137,17 +146,11 @@ private struct UpdateWindowRootView: View {
                         tint: .accentColor,
                         title: L10n.pick(
                             zh: "正在校验 v\(release.version.normalizedString)…",
-                            en: "Verifying v\(release.version.normalizedString)…",
-                            ja: "v\(release.version.normalizedString) を検証中…",
-                            ko: "v\(release.version.normalizedString) 검증 중…",
-                            es: "Verificando v\(release.version.normalizedString)…"
+                            en: "Verifying v\(release.version.normalizedString)…"
                         ),
                         detail: L10n.pick(
-                            zh: "正在核对 SHA-256 哈希与 Apple 开发者代码签名，确保安装包安全完整。",
-                            en: "Checking SHA-256 checksum and Apple Developer code signature.",
-                            ja: "SHA-256 チェックサムと Apple 開発者コード署名を検証しています。",
-                            ko: "SHA-256 체크섬과 Apple 개발자 코드 서명을 확인하고 있습니다.",
-                            es: "Comprobando suma SHA-256 y firma de código de desarrollador de Apple."
+                            zh: "正在进行安全校验，确保安装包完整可靠。",
+                            en: "Verifying package integrity and signature."
                         ),
                         showSpinner: true
                     ) {
@@ -160,17 +163,11 @@ private struct UpdateWindowRootView: View {
                         tint: .green,
                         title: L10n.pick(
                             zh: "正在安装 v\(release.version.normalizedString) 并重启…",
-                            en: "Installing v\(release.version.normalizedString) & Relaunching…",
-                            ja: "v\(release.version.normalizedString) をインストールして再起動中…",
-                            ko: "v\(release.version.normalizedString) 설치 및 재시작 중…",
-                            es: "Instalando v\(release.version.normalizedString) y reiniciando…"
+                            en: "Installing v\(release.version.normalizedString) & Relaunching…"
                         ),
                         detail: L10n.pick(
-                            zh: "验签通过，正在安全替换应用包。辅助功能权限将自动保留。",
-                            en: "Signature verified. Replacing app bundle safely — your Accessibility permission stays intact.",
-                            ja: "署名を検証しました。安全にアプリを置き換えています（アクセシビリティ権限は維持されます）。",
-                            ko: "서명이 검증되었습니다. 앱을 안전하게 교체하는 중이며 손쉬운 사용 권한은 유지됩니다.",
-                            es: "Firma verificada. Reemplazando la app de forma segura; tu permiso de Accesibilidad se conservará."
+                            zh: "安全校验通过，正在完成更新，辅助功能权限将自动保留。",
+                            en: "Verified. Updating safely — your Accessibility permission stays intact."
                         ),
                         showSpinner: true
                     ) {
@@ -182,21 +179,18 @@ private struct UpdateWindowRootView: View {
                         symbol: "folder.badge.gearshape",
                         tint: .orange,
                         title: L10n.pick(
-                            zh: "v\(release.version.normalizedString) 已验签就绪",
-                            en: "v\(release.version.normalizedString) Verified & Ready",
-                            ja: "v\(release.version.normalizedString) の検証が完了しました",
-                            ko: "v\(release.version.normalizedString) 검증 완료",
-                            es: "v\(release.version.normalizedString) verificada y lista"
+                            zh: "v\(release.version.normalizedString) 已准备就绪",
+                            en: "v\(release.version.normalizedString) Ready to Install"
                         ),
                         detail: reason,
                         showSpinner: false
                     ) {
-                        Button(L10n.pick(zh: "前往 GitHub", en: "Open GitHub", ja: "GitHub を開く", ko: "GitHub 열기", es: "Abrir GitHub")) {
+                        Button(L10n.pick(zh: "前往 GitHub", en: "Open GitHub")) {
                             NSWorkspace.shared.open(release.htmlURL)
                         }
                         .buttonStyle(.bordered)
 
-                        Button(L10n.pick(zh: "在访达中显示新版", en: "Reveal in Finder", ja: "Finder で表示", ko: "Finder에서 보기", es: "Mostrar en Finder")) {
+                        Button(L10n.pick(zh: "在访达中显示新版", en: "Reveal in Finder")) {
                             NSWorkspace.shared.activateFileViewerSelecting([stagedAppURL])
                         }
                         .buttonStyle(.borderedProminent)
@@ -207,16 +201,16 @@ private struct UpdateWindowRootView: View {
                     statusStage(
                         symbol: "exclamationmark.triangle.fill",
                         tint: .orange,
-                        title: L10n.pick(zh: "更新未能完成", en: "Update Failed", ja: "アップデートに失敗しました", ko: "업데이트 실패", es: "No se pudo actualizar"),
+                        title: L10n.pick(zh: "更新未能完成", en: "Update Failed"),
                         detail: message,
                         showSpinner: false
                     ) {
-                        Button(L10n.pick(zh: "前往 GitHub 下载", en: "Download on GitHub", ja: "GitHub からダウンロード", ko: "GitHub에서 다운로드", es: "Descargar en GitHub")) {
+                        Button(L10n.pick(zh: "前往 GitHub 下载", en: "Download on GitHub")) {
                             NSWorkspace.shared.open(releaseURL ?? UpdateService.releasesPageURL)
                         }
                         .buttonStyle(.bordered)
 
-                        Button(L10n.pick(zh: "重试", en: "Retry", ja: "再試行", ko: "다시 시도", es: "Reintentar")) {
+                        Button(L10n.pick(zh: "重试", en: "Retry")) {
                             if let release = updateService.availableRelease {
                                 updateService.downloadAndInstall(release)
                             } else {
@@ -250,10 +244,7 @@ private struct UpdateWindowRootView: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(L10n.pick(
                         zh: "发现新版本 v\(release.version.normalizedString)",
-                        en: "HoldV v\(release.version.normalizedString) Available",
-                        ja: "新バージョン v\(release.version.normalizedString)",
-                        ko: "새 버전 v\(release.version.normalizedString) 출시",
-                        es: "HoldV v\(release.version.normalizedString) disponible"
+                        en: "HoldV v\(release.version.normalizedString) Available"
                     ))
                         .font(.system(size: 16.5, weight: .bold))
                     let sizeText = release.zipAssetSize > 0
@@ -261,10 +252,7 @@ private struct UpdateWindowRootView: View {
                         : ""
                     Text(L10n.pick(
                         zh: "当前 v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)",
-                        en: "v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)",
-                        ja: "現在 v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)",
-                        ko: "현재 v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)",
-                        es: "Actual v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)"
+                        en: "v\(updateService.currentVersionString) → v\(release.version.normalizedString)\(sizeText)"
                     ))
                         .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -284,7 +272,7 @@ private struct UpdateWindowRootView: View {
                     .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L10n.pick(zh: "在浏览器中查看 GitHub Release 页面", en: "View Release on GitHub", ja: "ブラウザで GitHub Release ページを開く", ko: "브라우저에서 GitHub 릴리스 페이지 보기", es: "Ver versión en GitHub"))
+                .help(L10n.pick(zh: "在浏览器中查看 GitHub Release 页面", en: "View Release on GitHub"))
             }
             .padding(.horizontal, 24)
 
@@ -293,17 +281,14 @@ private struct UpdateWindowRootView: View {
             // Release notes frosted card
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.pick(zh: "更新内容", en: "Release Notes", ja: "更新内容", ko: "업데이트 내용", es: "Novedades"))
+                    Text(L10n.pick(zh: "更新内容", en: "Release Notes"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
 
                     let notes = release.releaseNotes.isEmpty
                         ? L10n.pick(
                             zh: "包含性能优化与细节修复。",
-                            en: "Includes performance improvements and bug fixes.",
-                            ja: "パフォーマンス改善と不具合修正を含みます。",
-                            ko: "성능 개선 및 버그 수정이 포함되어 있습니다.",
-                            es: "Incluye mejoras de rendimiento y correcciones."
+                            en: "Includes performance improvements and bug fixes."
                         )
                         : release.releaseNotes
                     if let attributed = try? AttributedString(
@@ -341,10 +326,10 @@ private struct UpdateWindowRootView: View {
             )
             .padding(.horizontal, 24)
 
-            Spacer().frame(height: 16)
+            Spacer().frame(height: 14)
 
             HStack(spacing: 10) {
-                Button(L10n.pick(zh: "跳过此版本", en: "Skip Version", ja: "このバージョンをスキップ", ko: "이 버전 건너뛰기", es: "Omitir versión")) {
+                Button(L10n.pick(zh: "跳过此版本", en: "Skip Version")) {
                     updateService.skipRelease(release)
                     onClose()
                 }
@@ -354,13 +339,13 @@ private struct UpdateWindowRootView: View {
 
                 Spacer()
 
-                Button(L10n.pick(zh: "稍后", en: "Later", ja: "後で", ko: "나중에", es: "Más tarde"), action: onClose)
+                Button(L10n.pick(zh: "稍后", en: "Later"), action: onClose)
                     .buttonStyle(.bordered)
 
                 Button {
                     updateService.downloadAndInstall(release)
                 } label: {
-                    Text(L10n.pick(zh: "立即更新并重启", en: "Update & Relaunch", ja: "今すぐ更新して再起動", ko: "지금 업데이트 및 재시작", es: "Actualizar y reiniciar"))
+                    Text(L10n.pick(zh: "立即更新并重启", en: "Update & Relaunch"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .padding(.horizontal, 4)
                 }
@@ -393,10 +378,7 @@ private struct UpdateWindowRootView: View {
 
             Text(L10n.pick(
                 zh: "正在下载 HoldV v\(release.version.normalizedString)…",
-                en: "Downloading HoldV v\(release.version.normalizedString)…",
-                ja: "HoldV v\(release.version.normalizedString) をダウンロード中…",
-                ko: "HoldV v\(release.version.normalizedString) 다운로드 중…",
-                es: "Descargando HoldV v\(release.version.normalizedString)…"
+                en: "Downloading HoldV v\(release.version.normalizedString)…"
             ))
                 .font(.system(size: 15.5, weight: .semibold))
 
@@ -419,7 +401,7 @@ private struct UpdateWindowRootView: View {
 
             HStack {
                 Spacer()
-                Button(L10n.pick(zh: "取消下载", en: "Cancel Download", ja: "ダウンロードを中止", ko: "다운로드 취소", es: "Cancelar descarga")) {
+                Button(L10n.pick(zh: "取消下载", en: "Cancel Download")) {
                     updateService.cancelActiveDownload()
                 }
                 .buttonStyle(.bordered)
