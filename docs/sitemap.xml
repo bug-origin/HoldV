@@ -3,7 +3,7 @@
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://holdv.app/</loc>
-    <lastmod>2026-12-07</lastmod>
+    <lastmod>2026-12-15</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
@@ -18,13 +18,13 @@
   </url>
   <url>
     <loc>https://holdv.app/llms.txt</loc>
-    <lastmod>2026-12-07</lastmod>
+    <lastmod>2026-12-15</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://holdv.app/llms-full.txt</loc>
-    <lastmod>2026-12-07</lastmod>
+    <lastmod>2026-12-15</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>

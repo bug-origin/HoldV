@@ -109,16 +109,16 @@ const COPY = {
   s6Step2: 'Click to paste and automatically restore the real value',
   s7App: 'HoldV · 100% Native macOS',
   s7Title: 'More scenes to explore',
-  s7Sub: 'Packed with thoughtful native details inside just 2.3 MB',
+  s7Sub: 'Packed with thoughtful native details inside just 3.1 MB',
   s7Cta: 'Download free to explore all →',
-  s7Step1: 'Code format & fold, 600% zoom, Base64 → image, drag text to input, QR & 5 languages…',
+  s7Step1: 'Notch Island, Vision cutout & redact, code format & fold, 600% zoom, PDF & archive tools…',
   s7Tiles: [
     { k: '{ }', name: 'Format & fold code', desc: 'JSON, SQL, HTML & Swift' },
     { k: '6×', name: 'Pinch zoom & drag', desc: 'Images & videos up to 600%' },
     { k: 'B64', name: 'Base64 → Image', desc: 'Convert & paste in 1 click' },
     { k: '⇥', name: 'Drag text to input', desc: 'Works in any browser or chat' },
     { k: 'QR', name: 'QR & Live Text', desc: 'Copy image text & phone scan' },
-    { k: '5', name: '5 native languages', desc: 'EN · 中文 · 日本語 · 한국어 · ES' }
+    { k: '✦', name: 'Notch & Vision AI', desc: '120Hz Island, cutout & redact' }
   ]
 };
 
@@ -167,7 +167,7 @@ function sampleArtSVG(uid) {
 /* ==========================================================================
    2. State & DOM References
    ========================================================================== */
-let latestDmgUrl = 'https://github.com/bug-origin/HoldV/releases/download/v1.2.0/HoldV-1.2.0-arm64.dmg';
+let latestDmgUrl = 'https://github.com/bug-origin/HoldV/releases/download/v1.3.0/HoldV-1.3.0-arm64.dmg';
 
 async function syncLatestRelease() {
   try {
@@ -184,10 +184,10 @@ async function syncLatestRelease() {
       a.setAttribute('download', dmg.name);
     });
     const sizeMB = (dmg.size / 1048576).toFixed(1);
-    const tag = typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : 'v1.2.0';
+    const tag = typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : 'v1.3.0';
     const meta = document.getElementById('heroMeta');
     if (meta) {
-      meta.textContent = `${tag} · ${sizeMB} MB · macOS 14+ · Apple Silicon · Apple Notarized · 5 Languages`;
+      meta.textContent = `${tag} · ${sizeMB} MB · macOS 14+ · Apple Silicon · Apple Notarized · EN & 中文`;
     }
   } catch (_) {}
 }
@@ -531,7 +531,7 @@ async function runSceneTap(runId) {
   if (isReduced()) {
     inputBox.classList.add('is-focused');
     caretEl.style.opacity = '1';
-    pastedEl.textContent = 'HoldV-1.2.0-arm64.dmg';
+    pastedEl.textContent = 'HoldV-1.3.0-arm64.dmg';
     stageStepText.textContent = COPY.s1Step2;
     return;
   }
@@ -547,7 +547,7 @@ async function runSceneTap(runId) {
   const tapPromise = playShortTapHUD(runId);
   await wait(290, runId);
 
-  pastedEl.textContent = 'HoldV-1.2.0-arm64.dmg';
+  pastedEl.textContent = 'HoldV-1.3.0-arm64.dmg';
   trackAnim(
     mAnimate(
       pastedEl,

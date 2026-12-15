@@ -204,7 +204,7 @@ struct SettingsRootView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("HoldV")
                         .font(.system(size: 15, weight: .bold))
-                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
                     Text("v\(version) · MIT")
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.secondary)

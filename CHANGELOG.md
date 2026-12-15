@@ -5,6 +5,30 @@ All notable changes to **HoldV** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-15
+
+### Added
+- **Core Engine & 100× Search Upgrade**:
+  - **SQLite v2 Cold/Hot Separation & FTS5 Trigram Search**: Separates large payloads from the hot list index with automatic lossless v1 → v2 migration (preserving a `.v1.bak` safety backup) and SQLite FTS5 trigram search.
+  - **100× Search Acceleration**: Adds a 64-bit Bloom filter, incremental prefix cache, Top-K ranking, and `QuickAnalysisCache` for sub-frame filtering across thousands of clipboard records.
+  - **Unified Background Task Manager & Activity HUD**: Coordinates heavy offline tasks with deduplication, cancellation, and large-file safety guards, surfaced via Notch Island progress wings and a non-notch `FloatingActivityHUD`.
+- **Offline Document, Archive, PDF & Media Utilities**:
+  - **Native Office Reader & Zoomable Quick Look**: Built-in pure-Swift reader for DOCX, XLSX, PPTX, and RTF documents alongside zoomable Quick Look previews.
+  - **Multi-Format Archive Tree Inspector**: Hierarchical archive preview with single-file extraction, background full extraction, and Zip-Slip traversal protection.
+  - **Offline PDF Toolbox**: Local PDF merge, compression, inline diagonal watermark, and HD PNG export.
+  - **Media Optimization & Checksums**: Strip EXIF metadata, compact JPG, compact MP4, convert video to GIF, and compute/verify SHA-256 hashes completely offline.
+  - **Developer & Batch Workflows**: Bidirectional Markdown ↔ Rich Text, JSON ↔ YAML, Cron next-5-runs preview, multi-select batch merge / ZIP / PDF creation, Screen-Share Stealth mode, macOS AirDrop / System Share picker, Find Pasteboard sync, and unlocked offline Vision Cutout & Smart Privacy Redact.
+
+### Improved
+- **120Hz Motion & UI Polish (`DesignSystem` + `LuminousMotionKit`)**:
+  - Pure-GPU 120Hz gliding row hover backdrop, direction-aware Quick Peek transitions, fixed `376pt` symmetrical panel height, scroll-to-top on open, `⌘D` frosted-wave countdown delete, and fanned multi-file icons.
+- **Runtime Stability & Release Footprint**:
+  - Dedicated-thread `CommandVInterceptor`, bounded `AssetCache`, zero-leak floating window lifecycle, Cross-Module Optimization (CMO) + symbol stripping (`strip -x`) in Release builds, and expanded test coverage (76 tests across 16 suites).
+
+### Changed
+- **Focused Bilingual Localization (`English` & `简体中文`)**:
+  - Consolidated UI localization to English and Simplified Chinese so every new preview, utility, and privacy control stays consistently translated; legacy language preferences gracefully fall back to system language.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

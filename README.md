@@ -13,9 +13,9 @@
 
 HoldV is a small macOS menu bar app that saves what you copy and lets you paste older items without learning new shortcuts.
 
-- **Small footprint**: ~2.3 MB DMG installer (~8.7 MB installed).
+- **Small footprint**: ~3.1 MB DMG installer (~7.0 MB installed).
 - **Pure native Swift**: Built with Swift, AppKit, and SwiftUI with zero third-party dependencies.
-- **5 native languages**: English, 简体中文, 日本語, 한국어, and Español — follows your macOS system language by default.
+- **Bilingual (EN & 中文)**: Native English and Simplified Chinese UI — follows your macOS system language by default.
 - **Offline by default**: All clipboard history, thumbnails, and OCR indexes stay on your Mac. Nothing is uploaded. (An optional GitHub Releases update check is included and can be turned off in Preferences.)
 - **Nothing to learn**: Short tap `⌘V` works like normal paste. Hold `⌘V` (~0.22s) to open your history near the cursor.
 
@@ -27,7 +27,7 @@ Requires macOS 14.0 (Sonoma) or newer on Apple Silicon.
 
 ### Direct Download
 
-Download the signed and notarized **`HoldV-1.2.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) (or [holdv.app](https://holdv.app)) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
+Download the signed and notarized **`HoldV-1.3.0-arm64.dmg`** from [GitHub Releases](https://github.com/bug-origin/HoldV/releases/latest) (or [holdv.app](https://holdv.app)) and drag **HoldV** into **Applications**. Future updates can be installed directly inside HoldV via GitHub Releases.
 
 ### First-Time Setup
 
@@ -77,19 +77,19 @@ Hovering or moving through the list shows a preview pane on the side:
 - **Files, Media & Documents**:
   - Videos (`MP4`, `MOV`, `MKV`, `WebM`, etc.) play inline (muted by default, with play/pause, mute toggle, scrub bar, **pinch/scroll zoom & drag**, **0.5×–2× playback speed**, and **PNG frame capture**).
   - Audio (`MP3`, `M4A`, `WAV`, `FLAC`, etc.) plays inline with a scrub bar.
-  - PDFs render with native scrollable `PDFView`.
-  - Word, Excel, PowerPoint, Pages, Numbers, Keynote, PSD, USDZ, and font files render via macOS Quick Look.
-  - Folders and ZIP archives list their contents without extracting.
+  - PDFs render with native scrollable `PDFView`, with a built-in **Offline PDF Toolbox** (merge, compress, inline diagonal watermark, HD PNG export).
+  - Word, Excel, PowerPoint, and RTF files open with a built-in **Native Office Reader** alongside zoomable macOS Quick Look previews (also supporting Pages, Numbers, Keynote, PSD, USDZ, and fonts).
+  - Folders and multi-format archives (`ZIP`, `TAR`, `7z`, etc.) render an interactive tree with single-file and background full extraction.
 
 ### Search & Utilities
 
-- **MacBook Notch Clipboard Island (Optional)**: Copy-inhale confirmation on every `⌘C`, hover the MacBook notch (or top-center on external monitors) to bloom a 120Hz OLED card deck, drag items in or out directly, and click `🔍` for a smoothly morphing inline search pill. Toggle anytime in Preferences or Menu Bar.
+- **100× Fast Offline Search (SQLite v2 + FTS5 + Bloom Filter)**: Instant local search across thousands of entries, powered by SQLite v2 cold/hot separation, FTS5 trigram indexing, and background Apple Vision OCR for screenshots, QR codes, objects, video keyframes, PDFs, and Office docs.
+- **MacBook Notch Clipboard Island (Optional)**: Copy-inhale confirmation on every `⌘C`, hover the MacBook notch (or top-center on external monitors) to bloom a 120Hz OLED card deck, drag items in or out directly, track background jobs on notch wings, and click `🔍` for a smoothly morphing inline search pill. Toggle anytime in Preferences or Menu Bar.
 - **Offline Vision Magic Wand**: One-click **Subject Cutout** (transparent PNG or die-cut white-border sticker via `VNGenerateForegroundInstanceMaskRequest`) and **Smart Privacy Redact** (auto-blurs faces, phones, emails, IDs, bank cards, API keys, and OTPs) directly in Quick Peek or right-click menu.
-- **Live Smart Chips & Offline Translation**: Instant local math, unit, timezone, and offline reference currency chips, plus a bottom-right on-device **Offline Translate** button on macOS 15+ (`Translation.framework`, zero network).
-- **Local Content Search**: Background Apple Vision indexing lets you search text inside screenshots/photos (OCR), QR codes, common objects/scenes, video keyframes, PDFs, and `.docx` / `.xlsx` / `.pptx` files — all processed locally on your Mac.
+- **Offline Media, Developer & Batch Utilities**: Strip EXIF, compact JPG/MP4, video-to-GIF, SHA-256 verification, bidirectional Markdown ↔ Rich Text, JSON ↔ YAML, Cron next-5-runs, Live Smart Chips (math/units/timezones/currency), macOS 15+ Offline Translation, AirDrop / System Share, and multi-select batch merge / ZIP / PDF.
 - **QR Codes**: Open or copy QR codes detected in images/videos, or turn any copied text/URL into a QR code from the preview footer.
 - **Right-Click Transforms & Aliases**: Strip tracking parameters from URLs (while preserving regular params and encoding), remove blank lines without losing indentation, format/minify JSON, decode Base64/URLs, switch camelCase/snake_case, or set a custom alias for quick search.
-- **Sensitive Content Masking**: API keys, tokens, private keys, and SMS verification codes are visually masked by default in the list, preview, and undo bar, while pasting the original text normally.
+- **Sensitive Content Masking & Screen-Share Stealth**: API keys, tokens, private keys, and SMS verification codes are visually masked by default in the list, preview, and undo bar while pasting the original text normally; optional Screen-Share Stealth keeps HoldV private during presentations.
 - **Built-in Updates**: Checks GitHub Releases once every 24 hours (can be turned off in Preferences) and verifies SHA-256 and Apple Developer ID code signature before replacing the app.
 
 ---
