@@ -1,10 +1,13 @@
-// Motion (motion.dev) loaded via ESM with clean WAAPI fallback when offline
+// Motion (motion.dev) loaded via ESM with fast timeout + clean WAAPI fallback when offline/slow
 let mAnimate = null;
 let mInView = null;
 
 async function loadMotion() {
   try {
-    const mod = await import('https://cdn.jsdelivr.net/npm/motion@12.23.24/+esm');
+    const mod = await Promise.race([
+      import('https://cdn.jsdelivr.net/npm/motion@12.23.24/+esm'),
+      new Promise((_, reject) => window.setTimeout(() => reject(new Error('motion-timeout')), 1500))
+    ]);
     mAnimate = mod.animate;
     mInView = mod.inView;
   } catch (_) {
@@ -40,9 +43,11 @@ const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 const isReduced = () => reducedMotionQuery.matches;
 
 /* ==========================================================================
-   1. English Copy & Fixed-Width Kinetic Tokens
+   1. Localized Copy (EN Default / ZH-CN for /zh/) & Fixed-Width Kinetic Tokens
    ========================================================================== */
-const COPY = {
+const IS_ZH = /^zh/i.test(document.documentElement.lang || '');
+
+const COPY_EN = {
   hudTap: 'Tap',
   hudHold: 'Hold 0.22s',
   hudDoubleTap: 'Double-tap ×2',
@@ -67,28 +72,48 @@ const COPY = {
   s2Label: 'Code editor',
   s2Prefix: 'let brandBlue = ',
   s2SearchPlaceholder: 'Search text, code, colors, OCR…',
+  s2Row0Sub: 'Xcode · Swift · Just now',
+  s2Row1Sub: 'Figma · Color · 2m ago',
+  s2Row2Sub: 'Screenshot · OCR indexed',
+  s2PrevTitle: 'HoldV Cobalt swatch',
   s2Step1: 'Hold 0.22s to open frosted glass at your caret',
   s2Step2: 'Hover any row for live swatch and code preview',
   s2Step3: 'Click once to paste as glass folds away',
   s3cApp: 'Terminal · deploy.sh',
   s3cLabel: 'Terminal',
   s3cPrefix: '$ ',
+  s3cPrevTitle: 'Cycle like ⌘Tab, zero mouse',
+  s3cPrevHint: 'Keep ⌘ down, tap V to step, release to paste',
   s3cStep1: 'Keep holding ⌘ once the list opens',
   s3cStep2: 'Tap V repeatedly to step through history like ⌘Tab',
   s3cStep3: 'Release ⌘ to paste hands-free with zero mouse',
   s3rApp: 'Slack · #qa-testing',
   s3rLabel: 'Message input',
   s3rPrefix: 'Check: ',
+  s3rRow0Sub: 'Slack · Text · Just now',
+  s3rRow1Sub: 'Xcode · JSON · 1m ago',
+  s3rRow2Sub: 'Figma · Color · 3m ago',
+  s3rPrevTitle: 'Quick Peek',
+  s3rPrevMeta: '7 chars',
+  s3rPrevHint: 'Press ⌘V ×2 to open or close repeat count',
+  s3rDockLabel: 'Repeat Paste',
+  s3rDockHint: '⌘V ×2 · Adaptive top 3',
+  s3rCustom: 'Custom…',
   s3rStep1: 'Double-tap ⌘V inside the popup to open the Repeat Count dock',
   s3rStep2: 'Adaptive top-3 presets (5 / 10 / 100) + custom count up to 999×',
   s3rStep3: 'Click a count or press Enter to repeat-paste cleanly (⌘V ×2 again closes)',
   s4sApp: 'Messages · Expense',
   s4sLabel: 'Chat input',
   s4sPrefix: 'Invoice ID: ',
+  s4sOcrRowSub: 'Screenshot · Vision OCR matched 0419',
+  s4sPrevTitle: 'On-device Vision OCR match',
+  s4sSvgSub: 'Vision OCR · 100% Offline',
+  s4sPrevFooter: 'Indexes screenshots, video frames, and PDF text completely offline.',
   s4sStep1: 'Hold ⌘V and start typing immediately',
   s4sStep2: 'Type 0419 to match screenshot text via offline Vision OCR',
   s4sStep3: 'Click once to paste straight into chat',
   s5dApp: 'Figma · Poster Canvas.fig',
+  s5dImgSub: 'Image · 1920 × 1080 · 340 KB',
   s5dCanvasTitle: 'Figma / Doc canvas',
   s5dHintWait: 'Ready for drop',
   s5dHintDrop: 'Release to place +',
@@ -101,6 +126,8 @@ const COPY = {
   s6Label: 'Environment file',
   s6Prefix: 'OPENAI_API_KEY=',
   s6RowSub: 'API Key · Masked in list & preview',
+  s6OtpName: 'OTP Code ••••••',
+  s6OtpSub: 'SMS OTP · Masked',
   s6PrevTitle: 'Privacy mask active',
   s6PrevMeta: 'Screen-share safe',
   s6PrevHint: 'Middle characters stay hidden in UI, restored cleanly on paste',
@@ -122,13 +149,125 @@ const COPY = {
   ]
 };
 
-const KINETIC_TOKENS = [
-  { word: 'Code', bg: '#E4F0FF', fg: '#165CE6', tilt: -1.8 },
-  { word: 'Colors', bg: '#F2E9FF', fg: '#7335D6', tilt: 1.6 },
-  { word: 'Shots', bg: '#E2F8EE', fg: '#0B7A54', tilt: -1.4 },
-  { word: 'Links', bg: '#E3F4FC', fg: '#09699C', tilt: 1.8 },
-  { word: 'Files', bg: '#FEF3DC', fg: '#A85800', tilt: -1.5 }
-];
+const COPY_ZH = {
+  hudTap: '短按',
+  hudHold: '长按 0.22s',
+  hudDoubleTap: '连按两次 ×2',
+  hudCycle1: '保持按住 ⌘',
+  hudCycle2: '连按 V ×2',
+  hudCycle3: '连按 V ×3 · 松开 ⌘',
+  tagTap: '短按 ⌘V 正常粘贴',
+  tagHold: '长按 ⌘V 剪贴板历史',
+  tagCycle: '按住 ⌘ 连按 V 切换',
+  tagRepeat: '双击 ⌘V 重复粘贴',
+  tagSearch: '离线截图 OCR 搜索',
+  tagDrag: '拖入任意输入框或画布',
+  tagSecret: '敏感密钥自动打码',
+  tagMore: '更多原生离线能力',
+  s1App: '备忘录 · Release.md',
+  s1Label: '输入框',
+  s1Prefix: '最新版本：',
+  s1Calm: '像平时一样短按 ⌘V 即可照常粘贴。零弹窗打扰、零延迟、原生直出。',
+  s1Step1: '光标聚焦到任意输入框',
+  s1Step2: '零弹窗无延迟，照常完成原生粘贴',
+  s2App: 'Xcode · Theme.swift',
+  s2Label: '代码编辑器',
+  s2Prefix: 'let brandBlue = ',
+  s2SearchPlaceholder: '搜索文字、代码、颜色、截图 OCR…',
+  s2Row0Sub: 'Xcode · Swift · 刚刚',
+  s2Row1Sub: 'Figma · 颜色 · 2 分钟前',
+  s2Row2Sub: '截图 · 已建立离线 OCR 索引',
+  s2PrevTitle: 'HoldV 钴蓝色卡',
+  s2Step1: '长按 0.22 秒在输入光标旁弹出磨砂历史',
+  s2Step2: '悬停任意条目，实时展开色卡与代码预览',
+  s2Step3: '单击即刻粘贴，磨砂浮窗丝滑收起',
+  s3cApp: '终端 · deploy.sh',
+  s3cLabel: '终端',
+  s3cPrefix: '$ ',
+  s3cPrevTitle: '像 ⌘Tab 连续切换，全程免鼠标',
+  s3cPrevHint: '按住 ⌘ 不放，连按 V 切换条目，松开即贴',
+  s3cStep1: '呼出列表后继续按住 ⌘ 不放',
+  s3cStep2: '连续轻按 V 像 ⌘Tab 一样顺次切换历史',
+  s3cStep3: '松开 ⌘ 免鼠标直接完成粘贴',
+  s3rApp: '企业微信 / Slack · #测试群',
+  s3rLabel: '消息输入框',
+  s3rPrefix: '确认：',
+  s3rRow0Sub: '聊天 · 纯文本 · 刚刚',
+  s3rRow1Sub: 'Xcode · JSON · 1 分钟前',
+  s3rRow2Sub: 'Figma · 颜色 · 3 分钟前',
+  s3rPrevTitle: '快速预览',
+  s3rPrevMeta: '7 个字符',
+  s3rPrevHint: '双击 ⌘V 随时展开或收起重复粘贴面板',
+  s3rDockLabel: '重复粘贴',
+  s3rDockHint: '⌘V ×2 · 智能常用前 3',
+  s3rCustom: '自定义…',
+  s3rStep1: '在历史弹窗内双击 ⌘V 打开重复粘贴面板',
+  s3rStep2: '智能记住常用次数（5 / 10 / 100）并支持自定义最高 999 次',
+  s3rStep3: '点击次数或按回车一键连贴（再双击 ⌘V 关闭）',
+  s4sApp: '信息 · 报销单据',
+  s4sLabel: '聊天输入框',
+  s4sPrefix: '发票单号：',
+  s4sOcrRowSub: '截图 · Vision OCR 命中 0419',
+  s4sPrevTitle: '本机 Apple Vision OCR 命中',
+  s4sSvgSub: 'Vision OCR · 100% 本地离线',
+  s4sPrevFooter: '完全在本机离线索引截图文字、视频关键帧与 PDF/Office 文档正文。',
+  s4sStep1: '长按 ⌘V 后直接敲字即可即时搜索',
+  s4sStep2: '输入 0419 通过离线 Vision OCR 秒搜截图里的单号',
+  s4sStep3: '单击一次直接粘贴到聊天框',
+  s5dApp: 'Figma · 海报画布.fig',
+  s5dImgSub: '图片 · 1920 × 1080 · 340 KB',
+  s5dCanvasTitle: 'Figma / 文档画布',
+  s5dHintWait: '可随时拖入',
+  s5dHintDrop: '松手放置图片 +',
+  s5dHintDone: '已置入画布',
+  s5dEmpty: '直接从 HoldV 历史拖入图片或文件',
+  s5dStep1: '长按 ⌘V 找到刚才复制的高清图片',
+  s5dStep2: '将图片/文件原生拖入 Figma 或访达，或把文字直接拖进任意输入框',
+  s5dStep3: '松手即置入原图，或自动聚焦粘贴文字（按住 ⌥ 去格式）',
+  s6App: 'Cursor · .env.local',
+  s6Label: '环境变量文件',
+  s6Prefix: 'OPENAI_API_KEY=',
+  s6RowSub: 'API Key · 列表与预览自动打码',
+  s6OtpName: '验证码 ••••••',
+  s6OtpSub: '短信验证码 · 已打码隐藏',
+  s6PrevTitle: '隐私打码保护中',
+  s6PrevMeta: '共享屏幕防泄密',
+  s6PrevHint: '中间字符在界面中自动隐藏，粘贴时自动还原真实原文',
+  s6PrevBadge: '100% 本机隐私保护',
+  s6Step1: 'API Key 与短信验证码在列表和预览中自动打码',
+  s6Step2: '点击粘贴时自动还原真实密钥，录屏分享更安心',
+  s7App: 'HoldV · 100% 纯原生 macOS',
+  s7Title: '更多实用细节等你探索',
+  s7Sub: '仅 3.1 MB 体积，浓缩全套原生本地效率工具',
+  s7Cta: '免费下载体验全部功能 →',
+  s7Step1: '120Hz 刘海灵动岛、离线抠图与隐私打码、代码格式化折叠、600% 缩放、PDF 与压缩包工具…',
+  s7Tiles: [
+    { k: '{ }', name: '代码格式化与折叠', desc: 'JSON、SQL、HTML 与 Swift' },
+    { k: '6×', name: '捏合缩放与拖拽', desc: '图片和视频最高 600% 缩放' },
+    { k: 'B64', name: 'Base64 → 图片', desc: '一键还原并粘贴真实图片' },
+    { k: '⇥', name: '文字直拖输入框', desc: '适配浏览器、微信与 IDE' },
+    { k: 'QR', name: '二维码与实况文本', desc: '划词复制图片文字与扫码' },
+    { k: '✦', name: '灵动岛与视觉魔棒', desc: '120Hz 刘海岛、抠图与打码' }
+  ]
+};
+
+const COPY = IS_ZH ? COPY_ZH : COPY_EN;
+
+const KINETIC_TOKENS = IS_ZH
+  ? [
+      { word: '代码', bg: '#E4F0FF', fg: '#165CE6', tilt: -1.8 },
+      { word: '颜色', bg: '#F2E9FF', fg: '#7335D6', tilt: 1.6 },
+      { word: '截图', bg: '#E2F8EE', fg: '#0B7A54', tilt: -1.4 },
+      { word: '链接', bg: '#E3F4FC', fg: '#09699C', tilt: 1.8 },
+      { word: '文件', bg: '#FEF3DC', fg: '#A85800', tilt: -1.5 }
+    ]
+  : [
+      { word: 'Code', bg: '#E4F0FF', fg: '#165CE6', tilt: -1.8 },
+      { word: 'Colors', bg: '#F2E9FF', fg: '#7335D6', tilt: 1.6 },
+      { word: 'Shots', bg: '#E2F8EE', fg: '#0B7A54', tilt: -1.4 },
+      { word: 'Links', bg: '#E3F4FC', fg: '#09699C', tilt: 1.8 },
+      { word: 'Files', bg: '#FEF3DC', fg: '#A85800', tilt: -1.5 }
+    ];
 
 const SCENES = ['tap', 'hold', 'cycle', 'repeat', 'search', 'drag', 'secret', 'more'];
 
@@ -187,7 +326,9 @@ async function syncLatestRelease() {
     const tag = typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : 'v1.3.0';
     const meta = document.getElementById('heroMeta');
     if (meta) {
-      meta.textContent = `${tag} · ${sizeMB} MB · macOS 14+ · Apple Silicon · Apple Notarized · EN & 中文`;
+      meta.textContent = IS_ZH
+        ? `${tag} · ${sizeMB} MB · macOS 14+ · Apple 芯片 · Apple 公证 · 简体中文 / EN`
+        : `${tag} · ${sizeMB} MB · macOS 14+ · Apple Silicon · Apple Notarized · EN & 中文`;
     }
   } catch (_) {}
 }
@@ -587,7 +728,7 @@ async function runSceneHold(runId) {
             <span class="demo-glyph">{ }</span>
             <div class="demo-row-text">
               <span class="demo-row-name">RoundedRectangle(cornerRadius: 20)</span>
-              <span class="demo-row-sub">Xcode · Swift · Just now</span>
+              <span class="demo-row-sub">${COPY.s2Row0Sub}</span>
             </div>
           </div>
         </div>
@@ -596,7 +737,7 @@ async function runSceneHold(runId) {
             <span class="demo-glyph"><span class="demo-swatch" style="background:#2574FF"></span></span>
             <div class="demo-row-text">
               <span class="demo-row-name">#2574FF</span>
-              <span class="demo-row-sub">Figma · Color · 2m ago</span>
+              <span class="demo-row-sub">${COPY.s2Row1Sub}</span>
             </div>
           </div>
         </div>
@@ -605,7 +746,7 @@ async function runSceneHold(runId) {
             <span class="demo-glyph">◫</span>
             <div class="demo-row-text">
               <span class="demo-row-name">Receipt_INV-0419.png</span>
-              <span class="demo-row-sub">Screenshot · OCR indexed</span>
+              <span class="demo-row-sub">${COPY.s2Row2Sub}</span>
             </div>
           </div>
         </div>
@@ -613,7 +754,7 @@ async function runSceneHold(runId) {
 
       <aside class="misty-preview" id="s2Preview">
         <div class="prev-head">
-          <span class="prev-title">HoldV Cobalt swatch</span>
+          <span class="prev-title">${COPY.s2PrevTitle}</span>
           <span class="prev-meta">HEX / RGB / HSL</span>
         </div>
         <div class="prev-swatch-hero"><span>HoldV Cobalt</span><span>#2574FF</span></div>
@@ -745,12 +886,12 @@ async function runSceneCycle(runId) {
 
       <aside class="misty-preview is-shown" id="s3cPreview">
         <div class="prev-head">
-          <span class="prev-title">Cycle like ⌘Tab, zero mouse</span>
+          <span class="prev-title">${COPY.s3cPrevTitle}</span>
           <span class="prev-meta">Shell</span>
         </div>
         <div class="secret-shield-box">
           <div class="secret-masked-code" id="s3cPrevCmd">git status -sb</div>
-          <div class="prev-meta">Keep ⌘ down, tap V to step, release to paste</div>
+          <div class="prev-meta">${COPY.s3cPrevHint}</div>
         </div>
       </aside>
     </div>`;
@@ -857,7 +998,7 @@ async function runSceneRepeat(runId) {
             <span class="demo-glyph">Aa</span>
             <div class="demo-row-text">
               <span class="demo-row-name">LGTM ✅</span>
-              <span class="demo-row-sub">Slack · Text · Just now</span>
+              <span class="demo-row-sub">${COPY.s3rRow0Sub}</span>
             </div>
           </div>
           <span class="cycle-row-key">⌘1</span>
@@ -867,7 +1008,7 @@ async function runSceneRepeat(runId) {
             <span class="demo-glyph">{ }</span>
             <div class="demo-row-text">
               <span class="demo-row-name">{"status":"ok","version":"1.2.0"}</span>
-              <span class="demo-row-sub">Xcode · JSON · 1m ago</span>
+              <span class="demo-row-sub">${COPY.s3rRow1Sub}</span>
             </div>
           </div>
           <span class="cycle-row-key">⌘2</span>
@@ -877,7 +1018,7 @@ async function runSceneRepeat(runId) {
             <span class="demo-glyph"><span class="demo-swatch" style="background:#2574FF"></span></span>
             <div class="demo-row-text">
               <span class="demo-row-name">#2574FF</span>
-              <span class="demo-row-sub">Figma · Color · 3m ago</span>
+              <span class="demo-row-sub">${COPY.s3rRow2Sub}</span>
             </div>
           </div>
           <span class="cycle-row-key">⌘3</span>
@@ -887,25 +1028,25 @@ async function runSceneRepeat(runId) {
       <div class="popover-right-col">
         <aside class="misty-preview is-shown" id="s3rPreview">
           <div class="prev-head">
-            <span class="prev-title">Quick Peek</span>
-            <span class="prev-meta">7 chars</span>
+            <span class="prev-title">${COPY.s3rPrevTitle}</span>
+            <span class="prev-meta">${COPY.s3rPrevMeta}</span>
           </div>
           <div class="secret-shield-box">
             <div class="secret-masked-code">LGTM ✅</div>
-            <div class="prev-meta">Press ⌘V ×2 to open or close repeat count</div>
+            <div class="prev-meta">${COPY.s3rPrevHint}</div>
           </div>
         </aside>
 
         <div class="repeat-dock" id="s3rDock">
           <div class="repeat-dock-head">
-            <span class="repeat-dock-label">Repeat Paste</span>
-            <span class="repeat-dock-hint">⌘V ×2 · Adaptive top 3</span>
+            <span class="repeat-dock-label">${COPY.s3rDockLabel}</span>
+            <span class="repeat-dock-hint">${COPY.s3rDockHint}</span>
           </div>
           <div class="repeat-chips">
             <span class="repeat-chip" id="s3rChip5">5×</span>
             <span class="repeat-chip">10×</span>
             <span class="repeat-chip">100×</span>
-            <span class="repeat-custom">Custom…</span>
+            <span class="repeat-custom">${COPY.s3rCustom}</span>
           </div>
         </div>
       </div>
@@ -1029,7 +1170,7 @@ async function runSceneSearch(runId) {
             <span class="demo-glyph">◫</span>
             <div class="demo-row-text">
               <span class="demo-row-name">Receipt_INV-0419.png</span>
-              <span class="demo-row-sub">Screenshot · Vision OCR matched 0419</span>
+              <span class="demo-row-sub">${COPY.s4sOcrRowSub}</span>
             </div>
           </div>
         </div>
@@ -1037,7 +1178,7 @@ async function runSceneSearch(runId) {
 
       <aside class="misty-preview" id="s3Preview">
         <div class="prev-head">
-          <span class="prev-title">On-device Vision OCR match</span>
+          <span class="prev-title">${COPY.s4sPrevTitle}</span>
           <span class="prev-meta">PNG · 184 KB</span>
         </div>
         <svg viewBox="0 0 320 112" width="100%" height="112" fill="none" aria-hidden="true">
@@ -1046,10 +1187,10 @@ async function runSceneSearch(runId) {
           <g transform="translate(40 52) rotate(21.486)"><rect x="-4" y="-17" width="8" height="22" rx="4" fill="#2574FF"/></g>
           <g transform="translate(40 52) rotate(-21.486)"><rect x="-5" y="-18" width="10" height="24" rx="5" fill="#16171B"/><rect x="-4" y="-17" width="8" height="22" rx="4" fill="#FFFFFF"/></g>
           <text x="78" y="44" fill="#14161B" font-family="-apple-system, sans-serif" font-size="14" font-weight="600">Receipt · INV-0419</text>
-          <text x="78" y="66" fill="#535A6B" font-family="ui-monospace, monospace" font-size="11.5">Vision OCR · 100% Offline</text>
+          <text x="78" y="66" fill="#535A6B" font-family="ui-monospace, monospace" font-size="11.5">${COPY.s4sSvgSub}</text>
           <rect x="74" y="28" width="154" height="22" rx="5" fill="#2574FF" fill-opacity="0.16" stroke="#2574FF" stroke-opacity="0.55"/>
         </svg>
-        <div class="prev-meta">Indexes screenshots, video frames, and PDF text completely offline.</div>
+        <div class="prev-meta">${COPY.s4sPrevFooter}</div>
       </aside>
     </div>`;
 
@@ -1160,7 +1301,7 @@ async function runSceneDrag(runId) {
             <span class="thumb-mini">${sampleArtSVG('thumb')}</span>
             <div class="demo-row-text">
               <span class="demo-row-name">Hero_Banner.png</span>
-              <span class="demo-row-sub">Image · 1920 × 1080 · 340 KB</span>
+              <span class="demo-row-sub">${COPY.s5dImgSub}</span>
             </div>
           </div>
         </div>
@@ -1328,8 +1469,8 @@ async function runSceneSecret(runId) {
           <div class="demo-row-lead">
             <span class="demo-glyph">${lockSVG}</span>
             <div class="demo-row-text">
-              <span class="demo-row-name">OTP Code ••••••</span>
-              <span class="demo-row-sub">SMS OTP · Masked</span>
+              <span class="demo-row-name">${COPY.s6OtpName}</span>
+              <span class="demo-row-sub">${COPY.s6OtpSub}</span>
             </div>
           </div>
         </div>

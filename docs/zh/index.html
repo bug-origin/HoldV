@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="renderer" content="webkit" />
+  <meta name="force-rendering" content="webkit" />
+  <meta name="applicable-device" content="pc,mobile" />
+  <meta http-equiv="content-language" content="zh-CN" />
+  <meta http-equiv="Cache-Control" content="no-transform" />
+  <meta http-equiv="Cache-Control" content="no-siteapp" />
+  <title>HoldV · 免费开源、纯离线 macOS 剪贴板管理器（长按 ⌘V）</title>
+  <meta name="description" content="HoldV 是一款免费开源、仅 3.1 MB 的纯原生 macOS 剪贴板管理器。短按 ⌘V 正常粘贴，长按 0.22 秒在光标旁唤出剪贴板历史；100% 本地离线，支持 120Hz 刘海灵动岛、Apple Vision 截图 OCR 搜索、一键抠图打码与原生拖拽。" />
+  <meta name="keywords" content="HoldV, macOS 剪贴板管理器, Mac 剪贴板历史, Mac 免费剪贴板工具, 开源剪贴板软件, 离线剪贴板, Apple Silicon 剪贴板, 长按 Command+V, Mac 截图 OCR 搜索, MacBook 刘海灵动岛剪贴板" />
+  <meta name="author" content="HoldV" />
+  <meta name="application-name" content="HoldV" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="baidu-site-verification" content="codeva-SDIawvnSfB" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <meta property="og:site_name" content="HoldV" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:url" content="https://holdv.app/zh/" />
+  <meta property="og:title" content="HoldV · 免费开源、纯离线 macOS 剪贴板管理器（长按 ⌘V）" />
+  <meta property="og:description" content="短按 ⌘V 正常粘贴，长按 ⌘V（0.22 秒）在输入光标旁唤出磨砂剪贴板历史。支持 120Hz MacBook 刘海灵动岛、离线 Apple Vision 截图 OCR 搜索与原生拖拽。MIT 免费开源，仅 3.1 MB。" />
+  <meta property="og:image" content="https://holdv.app/assets/og-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="HoldV 纯原生 macOS 剪贴板管理器：长按 ⌘V 在光标旁展示颜色、代码与 Apple Vision OCR 剪贴板历史预览。" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="HoldV · 免费开源、纯离线 macOS 剪贴板管理器" />
+  <meta name="twitter:description" content="短按 ⌘V 照常粘贴，长按 0.22 秒在光标旁唤出本地剪贴板历史。MIT 免费开源，3.1 MB 纯原生 Swift 6。" />
+  <meta name="twitter:image" content="https://holdv.app/assets/og-card.png" />
+  <meta name="twitter:image:alt" content="HoldV 纯原生 macOS 剪贴板管理器界面预览。" />
+  <link rel="canonical" href="https://holdv.app/zh/" />
+  <link rel="alternate" hreflang="en" href="https://holdv.app/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://holdv.app/zh/" />
+  <link rel="alternate" hreflang="x-default" href="https://holdv.app/" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="alternate" type="text/markdown" href="https://holdv.app/zh/llms.txt" title="HoldV 中文技术说明（AI 检索摘要）" />
+  <link rel="alternate" type="text/markdown" href="https://holdv.app/llms-full.txt" title="HoldV Full Documentation for AI Assistants" />
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <link rel="apple-touch-icon" href="/assets/icon.png" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://holdv.app/zh/#website",
+        "url": "https://holdv.app/zh/",
+        "name": "HoldV",
+        "alternateName": ["HoldV 剪贴板管理器", "HoldV macOS 剪贴板"],
+        "description": "免费开源、100% 本地离线的纯原生 macOS 剪贴板管理器。",
+        "inLanguage": "zh-CN"
+      },
+      {
+        "@type": "ImageObject",
+        "@id": "https://holdv.app/zh/#og-image",
+        "url": "https://holdv.app/assets/og-card.png",
+        "width": 1200,
+        "height": 630,
+        "caption": "HoldV 纯原生 macOS 剪贴板管理器 —— 短按 ⌘V 正常粘贴，长按 0.22 秒在光标旁唤出本地剪贴板历史。"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://holdv.app/zh/#software",
+        "name": "HoldV",
+        "alternateName": ["HoldV 剪贴板管理器", "HoldV macOS 剪贴板", "HoldV Clipboard Manager"],
+        "url": "https://holdv.app/zh/",
+        "description": "HoldV 是一款免费、MIT 开源、100% 本地离线的纯原生 macOS 剪贴板管理器，使用 Swift 6、AppKit 与 SwiftUI 构建（3.1 MB DMG 安装包，零第三方依赖）。短按 ⌘V 照常粘贴无弹窗，长按 ⌘V 0.22 秒直接在输入光标旁唤出剪贴板历史；内置 SQLite v2/FTS5 + Apple Vision 离线截图 OCR 搜索、120Hz MacBook 刘海灵动岛、离线一键抠图与隐私打码、交互式快速预览、1–999 次重复粘贴、敏感信息自动打码与原生拖拽。",
+        "applicationCategory": "UtilitiesApplication",
+        "applicationSubCategory": "剪贴板管理器",
+        "operatingSystem": "macOS 14.0 及以上（Apple Silicon arm64）",
+        "softwareRequirements": "macOS 14.0 (Sonoma) 及以上，支持 Apple Silicon（M1、M2、M3、M4）",
+        "softwareVersion": "1.3.0",
+        "fileSize": "3.1MB",
+        "datePublished": "2026-12-04",
+        "dateModified": "2026-12-16",
+        "downloadUrl": "https://github.com/bug-origin/HoldV/releases/download/v1.3.0/HoldV-1.3.0-arm64.dmg",
+        "installUrl": "https://holdv.app/zh/#download",
+        "releaseNotes": "https://github.com/bug-origin/HoldV/blob/main/CHANGELOG.md",
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "inLanguage": ["zh-Hans", "en"],
+        "image": { "@id": "https://holdv.app/zh/#og-image" },
+        "screenshot": { "@id": "https://holdv.app/zh/#og-image" },
+        "codeRepository": "https://github.com/bug-origin/HoldV",
+        "programmingLanguage": "Swift",
+        "permissions": "macOS 辅助功能权限（仅在本地用于区分短按与 0.22 秒长按 ⌘V、定位输入光标位置以及自动粘贴选中内容）",
+        "sameAs": [
+          "https://holdv.app/",
+          "https://github.com/bug-origin/HoldV",
+          "https://github.com/bug-origin/HoldV/blob/main/README_CN.md",
+          "https://github.com/bug-origin/HoldV/releases"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "CNY",
+          "availability": "https://schema.org/InStock"
+        },
+        "featureList": [
+          "短按 ⌘V 正常粘贴最新一条，零弹窗、零延迟",
+          "长按 ⌘V（0.22 秒）在输入光标旁弹出无边框磨砂剪贴板历史列表",
+          "按住 ⌘ 连按 V 像 ⌘Tab 一样连续切换历史条目，松开 ⌘ 免鼠标自动粘贴",
+          "弹窗内连按两次 ⌘V 打开 1–999 次重复粘贴面板，支持智能常用次数预设",
+          "100% 本地离线 Apple Vision 搜索，支持中英文截图 OCR、二维码、画面物体、视频关键帧、PDF 与 Office 文档正文搜索",
+          "交互式快速预览：20+ 种语言代码高亮与一键格式化/折叠、JSON/Markdown/CSV/JWT/时间戳解析与 WCAG 颜色对比度",
+          "图片与视频最高 600% 触控板捏合/滚轮缩放、90 度旋转、实况文本划词复制、倍速播放与一键截帧 PNG",
+          "文字支持直接拖拽进任意浏览器/聊天/IDE 输入框，图片与文件支持原生 AppKit 拖拽",
+          "120Hz MacBook 刘海灵动岛剪贴板（可开关）：复制吸入动效、悬停展开、直接拖入拖出与行内搜索",
+          "离线 Apple Neural Engine 视觉魔棒：一键主体抠图白边贴纸与截图智能隐私打码",
+          "内置离线 PDF 工具箱、ZIP/TAR/7z 多格式压缩包树状浏览、原生 Office 阅读器与媒体压缩工具",
+          "自动打码隐藏 API Key、Token、私钥与短信/2FA 验证码，粘贴时自动还原原文，支持录屏共享隐身模式",
+          "自动跳过常见密码管理器及带有 nspasteboard.org 隐私/临时标记的剪贴板记录",
+          "纯原生 Swift 6 + AppKit（3.1 MB DMG，零第三方依赖），Apple Developer ID 签名与公证，原生中英双语界面"
+        ]
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://holdv.app/zh/#webpage",
+        "url": "https://holdv.app/zh/",
+        "name": "HoldV · 免费开源、纯离线 macOS 剪贴板管理器（长按 ⌘V）",
+        "description": "免费开源、仅 3.1 MB 的纯原生 macOS 剪贴板管理器。短按 ⌘V 正常粘贴，长按 0.22 秒在光标旁唤出剪贴板历史，支持离线 OCR 搜索与 120Hz 刘海灵动岛。",
+        "isPartOf": { "@id": "https://holdv.app/zh/#website" },
+        "about": { "@id": "https://holdv.app/zh/#software" },
+        "mainEntity": { "@id": "https://holdv.app/zh/#software" },
+        "primaryImageOfPage": { "@id": "https://holdv.app/zh/#og-image" },
+        "inLanguage": "zh-CN",
+        "datePublished": "2026-12-04",
+        "dateModified": "2026-12-16",
+        "speakable": {
+          "@type": "SpeakableSpecification",
+          "cssSelector": [".hero-sub", ".faq-answer"]
+        }
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://holdv.app/zh/#howto",
+        "name": "如何使用 HoldV 在 macOS 上快速浏览和粘贴剪贴板历史",
+        "description": "无需记忆新的全局快捷键，直接沿用 ⌘V 肌肉记忆管理 Mac 剪贴板历史。",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "position": 1,
+            "name": "下载并安装 HoldV",
+            "text": "从 holdv.app/zh/ 下载 3.1 MB 的 Apple 公证版 DMG 安装包，拖入「应用程序」文件夹，并在首次引导窗口中开启 macOS 辅助功能权限。"
+          },
+          {
+            "@type": "HowToStep",
+            "position": 2,
+            "name": "短按 ⌘V 正常粘贴，长按 ⌘V 呼出历史",
+            "text": "日常短按 ⌘V 照常粘贴最新条目，无弹窗无延迟；长按 ⌘V 约 0.22 秒即可在输入光标旁弹出磨砂剪贴板历史列表。"
+          },
+          {
+            "@type": "HowToStep",
+            "position": 3,
+            "name": "连续切换、离线 OCR 搜索、预览或直接拖拽",
+            "text": "按住 ⌘ 连按 V 像 ⌘Tab 一样快速切换，直接打字即可离线搜索文字与截图 OCR 内容，连按两次 ⌘V 可重复粘贴最多 999 次，或直接将条目拖入任意应用。"
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://holdv.app/zh/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "HoldV 和其他 macOS 剪贴板管理器有什么区别？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "大多数 Mac 剪贴板工具需要记住 ⇧⌘V 等新快捷键，或者采用付费订阅制并把记录同步到云端。HoldV 直接复用你每天都在按的 ⌘V：短按零弹窗正常粘贴，长按 0.22 秒直接在输入光标旁唤出剪贴板历史。它基于纯原生 Swift 6 开发，安装包仅 3.1 MB，MIT 开源永久免费且 100% 本地离线。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "HoldV 真的永久免费且完全离线吗？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "是的。HoldV 采用 MIT 开源协议永久免费，没有会员订阅、功能锁、账号登录或任何数据埋点统计。所有剪贴板历史、缩略图与 OCR 索引都只保存在本机 ~/Library/Application Support/HoldV/ 目录中。应用内仅包含一个可选的 GitHub Releases 更新检查，随时可在偏好设置中关闭。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "HoldV 如何保护密码、API Key 和短信验证码？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "HoldV 默认自动跳过 Apple 密码、钥匙串访问、1Password、Bitwarden、KeePassXC、Dashlane 以及遵循 nspasteboard.org 规范的隐私/临时剪贴板条目。复制的 API Key、Token、私钥和短信/2FA 验证码在列表和预览中会自动打码隐藏，防止共享屏幕泄密，粘贴时则自动还原真实原文，同时支持开启录屏隐身模式。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "为什么 HoldV 需要开启 macOS「辅助功能」权限？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "辅助功能权限仅在本地用于三件事：区分 ⌘V 的短按与 0.22 秒长按、读取当前输入光标坐标以便把历史列表弹在光标旁边，以及将选中的历史记录粘贴到当前应用。在系统密码框等安全输入场景下，macOS 会自动暂停事件监听，确保密码安全。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "支持离线搜索截图、视频和 PDF 里的中文文字吗？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "支持。HoldV 调用 Apple Silicon 本机 Neural Engine 与 Apple Vision 框架，在后台 100% 离线识别截图与图片中的简体中文、繁体中文、英文和日文文字（OCR）、二维码与画面物体，并对复制的视频抽帧、对 PDF 以及 Word/Excel/PowerPoint 文档提取正文索引，几千条历史也能打字秒出。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "120Hz 刘海灵动岛与离线视觉抠图打码怎么用？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "在偏好设置或菜单栏即可随时开关 MacBook 刘海灵动岛剪贴板（外接显示器自动切换为顶中悬浮胶囊），支持复制吸入提示、悬停展开、直接拖入拖出和行内搜索。图片预览中还内置全本机运行的视觉魔棒，可一键主体抠图生成透明 PNG 或白边贴纸，以及发图前自动识别人脸、手机号、身份证、邮箱和验证码进行隐私打码。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "支持哪些 macOS 系统版本、芯片和语言？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "HoldV 支持 macOS 14.0 (Sonoma) 及以上系统的 Apple Silicon 芯片机型（M1、M2、M3、M4 系列）。安装包经过 Apple Developer ID 正式签名与苹果公证，内置原生简体中文和 English 双语界面，默认跟随系统语言自动切换。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "除了纯文本，还支持哪些预览、拖拽和离线工具？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "快速预览支持 20+ 种语言代码高亮与一键格式化/折叠、JSON、Markdown、CSV 表格、JWT 解码、时间戳、WCAG 色卡、最高 600% 缩放的图片和视频（含实况文本划词与一键截帧）、PDF、Word/Excel/PPT 原生阅读以及 ZIP/TAR/7z 压缩包树状浏览。文字可直接拖进任意输入框，图片和文件支持原生拖入访达、Figma 或微信/飞书等聊天窗口。"
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至正文内容</a>
+
+  <header class="site-header" id="siteHeader">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="HoldV">
+        <svg class="brand-mark" viewBox="0 0 1024 1024" aria-hidden="true">
+          <rect x="64" y="64" width="896" height="896" rx="202" fill="#16171B" />
+          <g transform="translate(512 638) rotate(21.486)">
+            <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#2574FF" />
+          </g>
+          <g transform="translate(512 638) rotate(-21.486)">
+            <rect x="-95" y="-367" width="190" height="462" rx="95" fill="#16171B" />
+            <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#FFFFFF" />
+          </g>
+        </svg>
+        <span class="brand-name">HoldV</span>
+      </a>
+
+      <div class="header-actions">
+        <a class="header-lang-link" href="/" hreflang="en" lang="en" title="Switch to English">EN</a>
+        <a class="header-icon-btn" href="https://github.com/bug-origin/HoldV" target="_blank" rel="noopener noreferrer" aria-label="GitHub 开源仓库" title="GitHub">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <h1 class="hero-title" id="heroTitle" data-anim="hero-lead">
+          <span class="hero-line">长按 ⌘V</span>
+          <span class="hero-line">
+            <button type="button" class="kinetic-token" id="kineticToken" aria-label="切换剪贴板内容类型">
+              <span class="kinetic-slot">
+                <span class="kinetic-sizer" aria-hidden="true">截图</span>
+                <span class="kinetic-word" id="kineticWord">代码</span>
+              </span>
+            </button>
+            <span id="heroTail">就在光标旁。</span>
+          </span>
+        </h1>
+        <p class="hero-sub" data-anim="hero-sub">短按 ⌘V 正常粘贴，长按 0.22 秒呼出剪贴板历史。MIT 免费开源、100% 本地离线、纯原生 Swift 6，仅 3.1&nbsp;MB。</p>
+
+        <div class="hero-cta-block" data-anim="hero-cta">
+          <a class="primary-btn" data-download-link href="https://github.com/bug-origin/HoldV/releases/download/v1.3.0/HoldV-1.3.0-arm64.dmg" download>
+            <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.25v9.25m0 0l-3.5-3.5m3.5 3.5l3.5-3.5M4.25 15.75h11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>免费下载 DMG</span>
+          </a>
+          <p class="hero-meta" id="heroMeta">v1.3.0 · 3.1 MB · macOS 14+ · Apple 芯片 · Apple 公证 · 简体中文 / EN</p>
+        </div>
+      </div>
+
+      <!-- Autonomous Cinematic Product Showcase -->
+      <div class="showcase-wrap" data-anim="hero-stage">
+        <div class="showcase-stage" id="showcaseStage">
+          <div class="stage-bar" aria-hidden="true">
+            <div class="stage-bar-left">
+              <span class="stage-dots"><i></i><i></i><i></i></span>
+              <span class="stage-caption" id="stageCaption">备忘录 · Release.md</span>
+            </div>
+            <div class="stage-bar-right">
+              <span class="stage-menubar-icon" id="stageMenuIcon">
+                <svg viewBox="0 0 18 18" fill="none">
+                  <g transform="translate(9 12.85) rotate(21.486)">
+                    <rect class="mb-rear" x="-2.25" y="-9.95" width="4.5" height="12.2" rx="2.25" fill="currentColor" opacity="0.46" />
+                  </g>
+                  <g transform="translate(9 12.85) rotate(-21.486)">
+                    <rect x="-3.15" y="-10.85" width="6.3" height="14.0" rx="3.15" fill="#F4F6FA" />
+                    <rect class="mb-front" x="-2.25" y="-9.95" width="4.5" height="12.2" rx="2.25" fill="currentColor" />
+                  </g>
+                  <circle class="mb-dot" cx="9" cy="3.4" r="1.15" fill="#2574FF" />
+                </svg>
+              </span>
+              <span class="stage-clock" id="stageClock">14:00</span>
+            </div>
+          </div>
+
+          <div class="stage-viewport" id="stageViewport">
+            <!-- Static initial HTML ensures instant crawlability for Baidu/Bing/360/Sogou & zero blank flash -->
+            <div class="stage-canvas" id="stageCanvas">
+              <div class="scene-input-shell is-focused">
+                <span class="scene-input-label">输入框</span>
+                <div class="scene-input-line">
+                  <span class="scene-prefix">最新版本：</span>
+                  <span class="scene-pasted">HoldV-1.3.0-arm64.dmg</span>
+                  <span class="scene-caret"></span>
+                </div>
+              </div>
+              <p class="tap-calm-note">像平时一样短按 ⌘V 即可照常粘贴。零弹窗打扰、零延迟、原生直出。</p>
+            </div>
+
+            <!-- Floating Autonomous Keystroke HUD -->
+            <div class="key-hud" id="keyHud" aria-hidden="true">
+              <div class="key-hud-pill" id="keyHudPill">
+                <span class="key-hud-fill" id="keyHudFill"></span>
+                <span class="key-hud-keys">
+                  <span class="hud-cap" id="hudCapCmd">⌘</span>
+                  <span class="hud-plus">+</span>
+                  <span class="hud-cap" id="hudCapV">V</span>
+                </span>
+                <span class="key-hud-tag" id="keyHudTag"></span>
+              </div>
+            </div>
+
+            <!-- Luminous Auto-Demo Pointer -->
+            <div class="demo-pointer" id="demoPointer" aria-hidden="true">
+              <span class="pointer-ripple" id="pointerRipple"></span>
+              <span class="pointer-halo"></span>
+              <span class="pointer-core"></span>
+            </div>
+
+            <!-- Quiet Scene Caption Strip -->
+            <div class="stage-caption-bar">
+              <span class="stage-scene-tag" id="stageSceneTag"></span>
+              <span class="stage-step-sep" aria-hidden="true">·</span>
+              <span class="stage-step-text" id="stageStepText"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Progress Dots -->
+        <div class="stage-dots-nav" role="tablist" aria-label="功能演示场景" id="stageDots">
+          <button type="button" class="stage-dot-btn is-active" role="tab" aria-selected="true" data-scene="tap" aria-label="短按 ⌘V 正常粘贴">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="hold" aria-label="长按 ⌘V 呼出剪贴板历史">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="cycle" aria-label="按住 ⌘ 连按 V 连续切换">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="repeat" aria-label="双击 ⌘V 重复粘贴">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="search" aria-label="离线截图 OCR 搜索">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="drag" aria-label="直接拖出图片与文件">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="secret" aria-label="敏感密钥与验证码自动打码">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+          <button type="button" class="stage-dot-btn" role="tab" aria-selected="false" data-scene="more" aria-label="更多本地离线能力">
+            <span class="stage-dot-track"><span class="stage-dot-fill"></span></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2: Four Honest Principles -->
+    <section class="virtues-section" aria-label="核心理念">
+      <div class="container">
+        <h2 class="section-title" data-anim="scroll-head">免费、离线、极致轻快</h2>
+        <div class="virtues-grid" id="virtuesGrid">
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M7.5 6.5L3.75 10l3.75 3.5M12.5 6.5L16.25 10l-3.75 3.5M11 4.5l-2 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">免费且 MIT 开源</h3>
+            <p class="virtue-body">无会员订阅、无付费墙、无广告。基于 MIT 协议开源，经过 Apple 官方签名与公证。</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 2.75L4.25 5.1v4.4c0 3.65 2.45 6.65 5.75 7.45 3.3-.8 5.75-3.8 5.75-7.45V5.1L10 2.75z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                <path d="M7.5 10.1l1.75 1.75 3.4-3.65" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">100% 本地离线</h3>
+            <p class="virtue-body">所有历史记录与 OCR 索引只存在你的 Mac 本机。无云端同步、零埋点，自动跳过密码管理器。</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M11.2 2.75L4.75 11h4.85l-.8 6.25L15.25 9h-4.85l.8-6.25z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">安装包仅 3.1 MB</h3>
+            <p class="virtue-body">纯原生 Swift 6 与 AppKit 构建，零第三方依赖，120Hz 原生丝滑动效，常驻几乎零负担。</p>
+          </article>
+
+          <article class="virtue-card" data-anim="virtue-cell">
+            <span class="virtue-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M7 7V5.25a1.75 1.75 0 1 0-1.75 1.75H7zm0 0h6M7 7v6m6-6V5.25a1.75 1.75 0 1 1 1.75 1.75H13zm0 0v6m-6 0H5.25A1.75 1.75 0 1 0 7 14.75V13zm0 0h6m0 0h1.75A1.75 1.75 0 1 1 13 14.75V13z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" />
+              </svg>
+            </span>
+            <h3 class="virtue-title">依然只需 ⌘V</h3>
+            <p class="virtue-body">短按粘贴、长按 0.22 秒看历史、连按 V 快速切换、双击 ⌘V 重复粘贴 ×N，无需背新快捷键。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2.5: Built-in Shortcuts Cheat Sheet -->
+    <section class="shortcuts-section" id="shortcuts" aria-label="快捷键一览">
+      <div class="container">
+        <h2 class="section-title" data-anim="scroll-shortcuts-head">常用快捷键一览</h2>
+        <p class="shortcuts-sub" data-anim="scroll-shortcuts-head">一切顺应你原有的肌肉记忆 —— 软件内还自带 3 张动态卡片，5 秒上手。</p>
+        <div class="shortcuts-grid" id="shortcutsGrid">
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap is-accent">⌘V</span>
+              <span class="keycap-badge">长按 0.2s</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">在光标旁打开剪贴板历史</span>
+              <span class="shortcut-desc">短按照常粘贴最新一条；长按 0.22 秒直接在输入光标旁唤出列表。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap is-accent">⌘V</span>
+              <span class="keycap-badge">×2</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">连续重复粘贴（1–999 次）</span>
+              <span class="shortcut-desc">弹窗内双击 ⌘V 打开 5 / 10 / 100 / 自定义次数面板，再双击关闭。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘</span>
+              <span class="keycap-sep">+</span>
+              <span class="keycap">V</span>
+              <span class="keycap">V</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">像 ⌘Tab 一样连续切换</span>
+              <span class="shortcut-desc">呼出后按住 ⌘ 不放，连按 V 选中目标条目，松开 ⌘ 免鼠标即贴。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">↩</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">⇧↩</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">原格式粘贴或纯文本粘贴</span>
+              <span class="shortcut-desc">支持 ⌘1–⌘9 快捷直贴；按 ⇧↩ 或按住 ⌥ 单击可自动去除富文本格式。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">拖拽</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">⌥</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">直接拖拽进任意输入框或应用</span>
+              <span class="shortcut-desc">文字直接拖进浏览器、微信或 IDE 输入框；图片和文件支持原生拖放。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">双指</span>
+              <span class="keycap-sep">/</span>
+              <span class="keycap">{ }</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">交互式快速预览</span>
+              <span class="shortcut-desc">图片/视频最高 600% 缩放，代码一键格式化与折叠，Base64 一键转图片。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘P</span>
+              <span class="keycap">⌘C</span>
+              <span class="keycap">⌘O</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">置顶、仅复制或快速打开</span>
+              <span class="shortcut-desc">置顶常用条目、复制图片中的实况文本，或在访达中定位文件与打开链接。</span>
+            </div>
+          </div>
+
+          <div class="shortcut-card" data-anim="shortcut-cell">
+            <div class="shortcut-keys" aria-hidden="true">
+              <span class="keycap">⌘⌫</span>
+              <span class="keycap">⌘Z</span>
+              <span class="keycap">Esc</span>
+            </div>
+            <div class="shortcut-copy">
+              <span class="shortcut-name">删除、撤回与逐级返回</span>
+              <span class="shortcut-desc">删除后 4.5 秒内支持无损撤回；按 Esc 平滑退出搜索或关闭面板。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2.8: Minimalist Native FAQ (1:1 synced with FAQPage JSON-LD) -->
+    <section class="faq-section" id="faq" aria-labelledby="faqHeading">
+      <div class="container">
+        <h2 class="section-title" id="faqHeading" data-anim="scroll-head">常见问题</h2>
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>HoldV 和其他 macOS 剪贴板管理器有什么区别？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">大多数 Mac 剪贴板工具需要记住 ⇧⌘V 等新快捷键，或者采用付费订阅制并把记录同步到云端。HoldV 直接复用你每天都在按的 ⌘V：短按零弹窗正常粘贴，长按 0.22 秒直接在输入光标旁唤出剪贴板历史。它基于纯原生 Swift 6 开发，安装包仅 3.1 MB，MIT 开源永久免费且 100% 本地离线。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>HoldV 真的永久免费且完全离线吗？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">是的。HoldV 采用 MIT 开源协议永久免费，没有会员订阅、功能锁、账号登录或任何数据埋点统计。所有剪贴板历史、缩略图与 OCR 索引都只保存在本机 ~/Library/Application Support/HoldV/ 目录中。应用内仅包含一个可选的 GitHub Releases 更新检查，随时可在偏好设置中关闭。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>HoldV 如何保护密码、API Key 和短信验证码？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">HoldV 默认自动跳过 Apple 密码、钥匙串访问、1Password、Bitwarden、KeePassXC、Dashlane 以及遵循 nspasteboard.org 规范的隐私/临时剪贴板条目。复制的 API Key、Token、私钥和短信/2FA 验证码在列表和预览中会自动打码隐藏，防止共享屏幕泄密，粘贴时则自动还原真实原文，同时支持开启录屏隐身模式。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>为什么 HoldV 需要开启 macOS「辅助功能」权限？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">辅助功能权限仅在本地用于三件事：区分 ⌘V 的短按与 0.22 秒长按、读取当前输入光标坐标以便把历史列表弹在光标旁边，以及将选中的历史记录粘贴到当前应用。在系统密码框等安全输入场景下，macOS 会自动暂停事件监听，确保密码安全。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>支持离线搜索截图、视频和 PDF 里的中文文字吗？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">支持。HoldV 调用 Apple Silicon 本机 Neural Engine 与 Apple Vision 框架，在后台 100% 离线识别截图与图片中的简体中文、繁体中文、英文和日文文字（OCR）、二维码与画面物体，并对复制的视频抽帧、对 PDF 以及 Word/Excel/PowerPoint 文档提取正文索引，几千条历史也能打字秒出。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>120Hz 刘海灵动岛与离线视觉抠图打码怎么用？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">在偏好设置或菜单栏即可随时开关 MacBook 刘海灵动岛剪贴板（外接显示器自动切换为顶中悬浮胶囊），支持复制吸入提示、悬停展开、直接拖入拖出和行内搜索。图片预览中还内置全本机运行的视觉魔棒，可一键主体抠图生成透明 PNG 或白边贴纸，以及发图前自动识别人脸、手机号、身份证、邮箱和验证码进行隐私打码。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>支持哪些 macOS 系统版本、芯片和语言？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">HoldV 支持 macOS 14.0 (Sonoma) 及以上系统的 Apple Silicon 芯片机型（M1、M2、M3、M4 系列）。安装包经过 Apple Developer ID 正式签名与苹果公证，内置原生简体中文和 English 双语界面，默认跟随系统语言自动切换。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-question">
+              <span>除了纯文本，还支持哪些预览、拖拽和离线工具？</span>
+              <span class="faq-plus" aria-hidden="true">+</span>
+            </summary>
+            <p class="faq-answer">快速预览支持 20+ 种语言代码高亮与一键格式化/折叠、JSON、Markdown、CSV 表格、JWT 解码、时间戳、WCAG 色卡、最高 600% 缩放的图片和视频（含实况文本划词与一键截帧）、PDF、Word/Excel/PPT 原生阅读以及 ZIP/TAR/7z 压缩包树状浏览。文字可直接拖进任意输入框，图片和文件支持原生拖入访达、Figma 或微信/飞书等聊天窗口。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 3: Sunlit Tactile Closing Card -->
+    <section class="closing-section" id="download">
+      <div class="container">
+        <div class="closing-card" data-anim="closing-card">
+          <button type="button" class="closing-icon-btn" id="closingIconBtn" aria-label="HoldV">
+            <svg class="closing-mark" viewBox="0 0 1024 1024" aria-hidden="true">
+              <rect x="64" y="64" width="896" height="896" rx="202" fill="#16171B" />
+              <g transform="translate(512 638) rotate(21.486)">
+                <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#2574FF" />
+              </g>
+              <g transform="translate(512 638) rotate(-21.486)">
+                <rect x="-95" y="-367" width="190" height="462" rx="95" fill="#16171B" />
+                <rect x="-79" y="-351" width="158" height="430" rx="79" fill="#FFFFFF" />
+              </g>
+            </svg>
+          </button>
+
+          <h2 class="closing-title">下载 HoldV</h2>
+          <p class="closing-sub">免费开源、纯本地离线、纯原生 Swift 6，适用于 Apple Silicon Mac（macOS 14+）。</p>
+
+          <a class="primary-btn" data-download-link href="https://github.com/bug-origin/HoldV/releases/download/v1.3.0/HoldV-1.3.0-arm64.dmg" download>
+            <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.25v9.25m0 0l-3.5-3.5m3.5 3.5l3.5-3.5M4.25 15.75h11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>免费下载 DMG</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span class="footer-left">HoldV · MIT 开源协议</span>
+      <nav class="footer-links" aria-label="页脚导航">
+        <a href="#shortcuts">快捷键</a>
+        <a href="#faq">常见问题</a>
+        <a href="https://github.com/bug-origin/HoldV/blob/main/README_CN.md" target="_blank" rel="noopener noreferrer">中文文档</a>
+        <a href="https://github.com/bug-origin/HoldV" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/bug-origin/HoldV/releases" target="_blank" rel="noopener noreferrer">版本下载</a>
+        <a href="https://github.com/bug-origin/HoldV/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">隐私与安全</a>
+        <a href="/zh/llms.txt">llms.txt</a>
+        <a href="/" hreflang="en" lang="en">English</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script type="module" src="/app.js?v=7"></script>
+</body>
+</html>

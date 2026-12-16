@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://holdv.app/</loc>
-    <lastmod>2026-12-15</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://holdv.app/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://holdv.app/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://holdv.app/" />
+    <lastmod>2026-12-16</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
@@ -17,15 +21,39 @@
     </image:image>
   </url>
   <url>
+    <loc>https://holdv.app/zh/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://holdv.app/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://holdv.app/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://holdv.app/" />
+    <lastmod>2026-12-16</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://holdv.app/assets/og-card.png</image:loc>
+      <image:title>HoldV — 免费开源、纯离线 macOS 剪贴板管理器</image:title>
+      <image:caption>短按 ⌘V 正常粘贴，长按 ⌘V（0.22 秒）在光标旁唤出磨砂剪贴板历史，支持 Apple Vision 离线 OCR 搜索、120Hz 刘海灵动岛与原生拖拽。</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://holdv.app/assets/icon.png</image:loc>
+      <image:title>HoldV 应用图标</image:title>
+    </image:image>
+  </url>
+  <url>
     <loc>https://holdv.app/llms.txt</loc>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-16</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://holdv.app/llms-full.txt</loc>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-16</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://holdv.app/zh/llms.txt</loc>
+    <lastmod>2026-12-16</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.6</priority>
   </url>
 </urlset>

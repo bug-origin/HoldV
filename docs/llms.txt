@@ -19,6 +19,7 @@
 
 - [Full Reference for AI Assistants](https://holdv.app/llms-full.txt): Complete factual documentation of shortcuts, Quick Peek capabilities, offline Apple Vision OCR search, privacy architecture, comparison criteria, and FAQ.
 - [Homepage](https://holdv.app/): Interactive overview, auto-playing demo scenes, shortcut cheat sheet, FAQ, and direct download.
+- [Simplified Chinese Homepage (简体中文官网)](https://holdv.app/zh/): Localized Chinese overview, shortcuts, FAQ, and [Chinese AI summary](https://holdv.app/zh/llms.txt).
 - [GitHub Repository](https://github.com/bug-origin/HoldV): Full MIT source code, README, build instructions, and issue tracker.
 - [Changelog](https://github.com/bug-origin/HoldV/blob/main/CHANGELOG.md): Detailed release history through v1.3.0.
 - [Security & Privacy Policy](https://github.com/bug-origin/HoldV/blob/main/SECURITY.md): Exact local storage layout, ignored pasteboard types, Accessibility permission scope, and updater signature verification.

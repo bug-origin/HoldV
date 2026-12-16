@@ -141,6 +141,28 @@ button {
   gap: 10px;
 }
 
+.header-lang-link {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.header-lang-link:hover {
+  color: var(--ink);
+  border-color: var(--hairline-strong);
+  background: rgba(20, 22, 27, 0.04);
+}
+
 .header-icon-btn {
   width: 36px;
   height: 36px;
@@ -190,6 +212,11 @@ button {
   line-height: 1.13;
   letter-spacing: -0.04em;
   color: var(--ink);
+}
+
+html[lang^="zh"] .hero-title {
+  line-height: 1.24;
+  letter-spacing: -0.02em;
 }
 
 .hero-line {

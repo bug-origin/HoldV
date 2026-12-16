@@ -17,6 +17,34 @@ Allow: /
 User-agent: DuckDuckBot
 Allow: /
 
+# Chinese search engines and AI crawlers
+User-agent: Baiduspider
+Allow: /
+
+User-agent: Baiduspider-render
+Allow: /
+
+User-agent: Baiduspider-image
+Allow: /
+
+User-agent: 360Spider
+Allow: /
+
+User-agent: Sogou web spider
+Allow: /
+
+User-agent: Sogou inst spider
+Allow: /
+
+User-agent: YisouSpider
+Allow: /
+
+User-agent: Bytespider
+Allow: /
+
+User-agent: PetalBot
+Allow: /
+
 # AI search, retrieval, and citation crawlers
 User-agent: OAI-SearchBot
 Allow: /
@@ -57,3 +85,4 @@ Allow: /
 Sitemap: https://holdv.app/sitemap.xml
 # LLM-friendly documentation: https://holdv.app/llms.txt
 # Full reference for AI assistants: https://holdv.app/llms-full.txt
+# Simplified Chinese summary for AI search: https://holdv.app/zh/llms.txt
