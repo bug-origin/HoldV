@@ -101,7 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 panelContextProvider: { [weak panel] in panel?.commandVContext ?? .closed },
                 onCopyKeystrokeObserved: { [weak pasteMonitor] in pasteMonitor?.nudgeFastCheck() },
                 onTriggerOpenPopup: { [weak panel] in panel?.handleCommandVOpenPopup() },
-                onCycleNextItem: { [weak panel] in panel?.handleCommandVCycleNext() }
+                onOpenPopupAndCycleNext: { [weak panel] in panel?.handleCommandVOpenAndCycleNext() },
+                onCycleNextItem: { [weak panel] in panel?.handleCommandVCycleNext() },
+                onCyclePreviousItem: { [weak panel] in panel?.handleCommandVCyclePrevious() },
+                onCommitCycle: { [weak panel] in panel?.handleCommandVCommitCycle() },
+                onCancelCycle: { [weak panel] in panel?.handleCommandVCancelCycle() }
             )
             panel.onCommandVContextChanged = { [weak cmdV] ctx in
                 cmdV?.updatePanelContext(ctx)
@@ -357,8 +361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         case .alwaysOpen:
             readyMsg = L10n.pick(
-                zh: "HoldV 已就绪 · 按 ⌘V 即可呼出剪贴板",
-                en: "HoldV is ready · Press ⌘V to open clipboard history"
+                zh: "HoldV 已就绪 · 单按 ⌘V 正常粘贴，按住 ⌘ 连按 V 循环切换",
+                en: "HoldV is ready · Tap ⌘V to paste, hold ⌘ + tap V to cycle"
             )
         case .disabled:
             readyMsg = L10n.pick(

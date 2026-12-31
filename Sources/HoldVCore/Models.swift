@@ -835,8 +835,8 @@ public enum CommandVMode: String, Codable, Sendable, CaseIterable, Identifiable 
             )
         case .alwaysOpen:
             L10n.pick(
-                zh: "每次按 ⌘V 直接弹出历史小窗",
-                en: "Always open history popup on ⌘V"
+                zh: "单按正常粘贴，按住 ⌘ 连按 V 循环切换（类似 ⌘Tab）",
+                en: "Tap ⌘V to paste, hold ⌘ + tap V to cycle (like ⌘Tab)"
             )
         case .disabled:
             L10n.pick(

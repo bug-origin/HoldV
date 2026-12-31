@@ -405,10 +405,10 @@ private struct GeneralSettingsPage: View {
                         commandVVisualTile(
                             mode: .alwaysOpen,
                             badge: nil,
-                            keyGlyph: "⌘V",
-                            keyHint: L10n.pick(zh: "单按", en: "Tap"),
-                            title: L10n.pick(zh: "轻按 ⌘V 展开", en: "Always Open"),
-                            detail: L10n.pick(zh: "按住 ⌘ 连按 V 快速切换", en: "Hold ⌘ + tap V like ⌘Tab")
+                            keyGlyph: "⌘V·V",
+                            keyHint: L10n.pick(zh: "连按", en: "Cycle"),
+                            title: L10n.pick(zh: "连按 V 循环切换", en: "Hold ⌘ + Tap V"),
+                            detail: L10n.pick(zh: "单按正常粘贴，按住 ⌘ 连按 V 切换", en: "Tap pastes, repeat V cycles like ⌘Tab")
                         )
                         commandVVisualTile(
                             mode: .disabled,
@@ -476,10 +476,15 @@ private struct GeneralSettingsPage: View {
 
                             Text(
                                 appState.isCommandVInterceptorActive
-                                    ? L10n.pick(
-                                        zh: "长按 ⌘V 已就绪 · 密码框自动退回系统原生粘贴",
-                                        en: "⌘V ready · Native paste automatically used in password fields"
-                                    )
+                                    ? (appState.preferences.commandVMode == .alwaysOpen
+                                        ? L10n.pick(
+                                            zh: "连按 V 循环已就绪 · 单按正常粘贴 · ⇧V 反向切换 · 密码框自动退回原生粘贴",
+                                            en: "Hold ⌘ + tap V ready · Single tap pastes normally · ⇧V reverses"
+                                        )
+                                        : L10n.pick(
+                                            zh: "长按 ⌘V 已就绪 · 密码框自动退回系统原生粘贴",
+                                            en: "⌘V ready · Native paste automatically used in password fields"
+                                        ))
                                     : L10n.pick(
                                         zh: "开启「辅助功能」权限后立即生效",
                                         en: "Requires Accessibility permission to activate"

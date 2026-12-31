@@ -267,12 +267,50 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         show(anchoredTo: nil, holdingCommand: cmdHeld)
     }
 
+    /// Triggered by CommandVInterceptor in `.alwaysOpen` (Hold-⌘ + Tap-V) mode on the 2nd `V` tap while holding `⌘`.
+    func handleCommandVOpenAndCycleNext() {
+        if !isVisible {
+            show(anchoredTo: nil, holdingCommand: true)
+        } else {
+            isCommandHeldForCycling = true
+        }
+        didCycleWhileHoldingCommand = true
+        appState.isCyclingWithModifier = true
+        appState.moveSelection(delta: 1, wrap: true)
+    }
+
     /// Triggered when user keeps holding Cmd after popup opened and taps V again.
     func handleCommandVCycleNext() {
         guard isVisible, isCommandHeldForCycling else { return }
         didCycleWhileHoldingCommand = true
         appState.isCyclingWithModifier = true
         appState.moveSelection(delta: 1, wrap: true)
+    }
+
+    /// Triggered when user keeps holding Cmd after popup opened and taps Shift+V to cycle backward.
+    func handleCommandVCyclePrevious() {
+        guard isVisible, isCommandHeldForCycling else { return }
+        didCycleWhileHoldingCommand = true
+        appState.isCyclingWithModifier = true
+        appState.moveSelection(delta: -1, wrap: true)
+    }
+
+    /// Triggered directly from the dedicated tap thread when `⌘` is released during a Hold-⌘ cycling session.
+    func handleCommandVCommitCycle() {
+        guard isVisible, isCommandHeldForCycling else { return }
+        isCommandHeldForCycling = false
+        didCycleWhileHoldingCommand = false
+        appState.isCyclingWithModifier = false
+        appState.commitSelection(mode: .original)
+    }
+
+    /// Triggered when `Esc` cancels an active Hold-⌘ cycling session.
+    func handleCommandVCancelCycle() {
+        guard isVisible else { return }
+        isCommandHeldForCycling = false
+        didCycleWhileHoldingCommand = false
+        appState.isCyclingWithModifier = false
+        dismiss(immediately: false)
     }
 
     /// Toggle anchored cleanly under a specific rect (e.g. menu bar icon left-click) or cursor.
