@@ -6,6 +6,7 @@ import SwiftUI
 /// even with thousands of clipboard records.
 struct ClipboardPanelView: View {
     private static let listTopAnchorID = "__holdv_list_top__"
+    private static let categoryLeadingAnchorID = "__holdv_category_leading__"
 
     @Bindable var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
@@ -208,41 +209,68 @@ struct ClipboardPanelView: View {
     private var categoryPillBar: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(CategoryFilter.allCases) { category in
-                        let tint: Color = (category == .pinned) ? .orange : .accentColor
-                        categoryPill(
-                            title: category.title,
-                            symbol: category == .all ? nil : category.symbolName,
-                            tint: tint,
-                            isSelected: appState.activeCategory == category
-                        ) {
-                            appState.selectCategory(category)
+                HStack(spacing: 0) {
+                    // Non-lazy leading sentinel keeps the first pill ("All") inset cleanly from the panel edge
+                    Color.clear
+                        .frame(width: 0, height: 1)
+                        .id(Self.categoryLeadingAnchorID)
+
+                    HStack(spacing: 4) {
+                        ForEach(CategoryFilter.allCases) { category in
+                            let tint: Color = (category == .pinned) ? .orange : .accentColor
+                            categoryPill(
+                                title: category.title,
+                                symbol: category == .all ? nil : category.symbolName,
+                                tint: tint,
+                                isSelected: appState.activeCategory == category
+                            ) {
+                                appState.selectCategory(category)
+                            }
+                            .id(category)
                         }
-                        .id(category)
                     }
+                    .padding(.horizontal, 2)
                 }
-                .padding(.horizontal, 12)
                 .animation(HoldVMotion.snappy(reduceMotion: reduceMotion), value: appState.activeCategory)
+            }
+            .padding(.horizontal, 8)
+            .onAppear {
+                scrollCategoryBarImmediately(proxy)
             }
             .onChange(of: appState.activeCategory) { _, newCategory in
                 if reduceMotion {
-                    proxy.scrollTo(newCategory, anchor: .center)
+                    if newCategory == .all {
+                        proxy.scrollTo(Self.categoryLeadingAnchorID, anchor: .leading)
+                    } else {
+                        proxy.scrollTo(newCategory, anchor: .center)
+                    }
                 } else {
                     withAnimation(HoldVMotion.fluid(reduceMotion: false)) {
-                        proxy.scrollTo(newCategory, anchor: .center)
+                        if newCategory == .all {
+                            proxy.scrollTo(Self.categoryLeadingAnchorID, anchor: .leading)
+                        } else {
+                            proxy.scrollTo(newCategory, anchor: .center)
+                        }
                     }
                 }
             }
             .onChange(of: appState.searchFocusTrigger) { _, _ in
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) {
-                    proxy.scrollTo(appState.activeCategory, anchor: .leading)
-                }
+                scrollCategoryBarImmediately(proxy)
             }
         }
         .frame(height: 26)
+    }
+
+    private func scrollCategoryBarImmediately(_ proxy: ScrollViewProxy) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            if appState.activeCategory == .all {
+                proxy.scrollTo(Self.categoryLeadingAnchorID, anchor: .leading)
+            } else {
+                proxy.scrollTo(appState.activeCategory, anchor: .center)
+            }
+        }
     }
 
     private func categoryPill(
